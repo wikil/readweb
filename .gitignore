@@ -1,0 +1,40 @@
+# Source PDFs and generated PDF artifacts
+*.[pP][dD][fF]
+
+# Logs and generated output
+*.log
+*.log.*
+*.out
+logs/
+log/
+output/
+outputs/
+
+# Temporary files and caches
+tmp/
+temp/
+.tmp/
+.cache/
+*.tmp
+*.temp
+*.swp
+*.swo
+*~
+
+# Local dependencies and Python tooling
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+node_modules/
+
+# Local environment and macOS metadata
+.env
+.env.*
+!.env.example
+!.env.sample
+.DS_Store
+._*
