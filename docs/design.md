@@ -83,7 +83,7 @@ sequenceDiagram
 
 | 版本 | 阶段主题 | 核心目标与交付范围 | 验证样本梯队（`local/`） |
 |---|---|---|---|
-| **v1** | **极简内核与解析器实验场** | 1. 搭建 `PdfParserPlugin` 插件接口与评测实验场，横向实测选优解析引擎；<br>2. 跑通 `PDF 指定页 -> PageSlice 缓存 -> 插件友好 HTML + 原页核对` 最小核心链路；<br>3. 提供轻量本地 Web 预览页，在真实浏览器里配合沉浸式翻译跑通短篇论文阅读闭环。 | 小样本优先：<br>• `14-attention-is-all-you-need.pdf`<br>• `20-coffee-automaton.pdf`<br>• `23-scaling-laws-neural-language-models.pdf` |
+| **v1** | **极简端到端内核** | 1. 确立 `PdfParserPlugin` 可插拔协议，直接选定单一成熟解析插件（`Docling`）快速打通主线，不因前期多引擎横评拖慢进度；<br>2. 跑通 `PDF 指定页 -> PageSlice 缓存 -> 插件友好 HTML + 原页核对` 最小核心链路；<br>3. 提供轻量本地 Web 预览页，在真实浏览器里配合沉浸式翻译跑通短篇论文阅读闭环。 | 小样本优先：<br>• `14-attention-is-all-you-need.pdf`<br>• `20-coffee-automaton.pdf`<br>• `23-scaling-laws-neural-language-models.pdf` |
 | **v2** | **零门槛 Web 工作台与渐进解锁** | 1. 上线完整的 **Web 书架与拖拽导入界面**（阅读列表、进度自动记忆、目录跳转），让非技术用户零命令行使用；<br>2. 上线 **`P0/P1/P2` 抢占式优先级队列 + SSE 实时流式推送 + `IntersectionObserver` 随滚动逐步解锁**；<br>3. 实现未解锁页原图瞬时占位与相邻页跨页断句自动缝合。 | 千页大书实战：<br>• `The-Nature-Of-Computation.pdf`（1004 页） |
 | **v3** | **多格式通吃与深度精修生态** | 1. 扩展 `EPUB / MOBI`、`网页 URL（Readability）`、`Markdown / DOCX` 输入适配器；<br>2. 补充硬核教材精细排版优化（边栏注记抽离、定理/证明/习题专属呈现）；<br>3. 增加已解锁内容全文搜索、网页内随手纠错微调、以及**一键打包导出独立纯静态网站**离线分享能力。 | 多格式真实书库与复杂长教材全集 |
 
