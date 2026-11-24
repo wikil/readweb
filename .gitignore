@@ -10,7 +10,10 @@ log/
 output/
 outputs/
 
-# Temporary files and caches
+# Persistent local assets (untracked: samples, local library store, etc.)
+local/
+
+# Disposable temporary files and scratch outputs (untracked)
 tmp/
 temp/
 .tmp/
