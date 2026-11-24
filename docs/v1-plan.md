@@ -1,6 +1,6 @@
 # ReadWeb v1 实施计划（极简端到端内核）
 
-所属纲领：[docs/design.md](design.md)
+所属纲领：[docs/design.md](design.md) ｜ 技术与视觉规范：[docs/tech-spec.md](tech-spec.md)
 阶段定位：`v1` 最小核心验证版——**接口先行插件化，首发单解析器快速跑通“短篇 PDF → 纯净语义网页 → 浏览器插件无损伴读”全链路**。
 状态：待执行
 
@@ -43,7 +43,7 @@ class PdfParserPlugin(Protocol):
 
 首发实现 `DoclingParserPlugin`：
 - 初始化 `DocumentConverter`（启用 `do_formula_enrichment=True`、`do_table_structure=True`）并在进程生命周期内复用。
-- 将 `DoclingDocument` 中的标题、正文段落、行内/独立公式、图片框（由 `PyMuPDF` 按 `bbox` 裁剪高清 WebP）与表格映射为标准 `Block` 列表。
+- 将 `DoclingDocument` 中的标题、正文段落、行内/独立公式、图片框（由 `pypdfium2` 按 `bbox` 裁剪高清 WebP）与表格映射为标准 `Block` 列表。
 
 ### 2.2 页分片中间表示（`core/models.py`）
 
@@ -87,7 +87,7 @@ local/store/14-attention-is-all-you-need/
     p0001.json               # 单页 PageSlice 缓存（已存在则免重跑，直接走毫秒级 HTML 渲染）
     p0002.json
   assets/
-    pages/p0001.webp         # PyMuPDF 毫秒级导出的原页清晰对照底图
+    pages/p0001.webp         # pypdfium2 毫秒级导出的原页清晰对照底图
     crops/p0003-fig01.webp   # 按解析器 bbox 裁剪出的高清插图
 ```
 
@@ -109,8 +109,8 @@ local/store/14-attention-is-all-you-need/
 - [ ] **Task 1：工程骨架、数据模型与分片存储**
   - 用 `uv` 初始化 Python 3.12 项目（`pyproject.toml`），搭建 `src/readweb/{core,adapters,renderer,app}` 目录结构。
   - 实现 `PageSlice` / `Block` 数据模型、`local/store/` 分片缓存读写，以及 `PdfParserPlugin` 协议接口与插件注册表。
-- [ ] **Task 2：首发 `Docling` 解析插件与 `PyMuPDF` 图像链路**
-  - 实现 `PyMuPDF` 文档元信息/目录提取与原页 WebP 渲染。
+- [ ] **Task 2：首发 `Docling` 解析插件与 `pypdfium2` 图像链路**
+  - 实现 `pypdfium2` 文档元信息/目录提取与原页 WebP 渲染。
   - 实现 `DoclingParserPlugin`（支持 `page_range` 增量解析、公式 LaTeX 提取、表格 HTML 转换及插图按 `bbox` 裁剪），先拿 `14-attention-is-all-you-need.pdf` 前 5 页跑通 `pages/p0001..0005.json` 落盘。
 - [ ] **Task 3：插件友好 HTML 渲染器与本地 Web 阅读路由**
   - 打包本地离线 `KaTeX`（含 `copy-tex`），编写响应式学术/书籍排版 CSS（明暗自适应）、`PageSlice` -> HTML 模板渲染、原页 `<dialog>` 对照脚本，以及 `FastAPI` 本地服务路由。

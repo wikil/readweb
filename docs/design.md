@@ -1,7 +1,7 @@
 # ReadWeb 顶层设计纲领（Architecture & North Star）
 
 状态：正式纲领 v1.0
-定位：本项目跨版本演进的顶层架构宪章，定义产品终局、核心契约、分层边界与分阶段路线图。各阶段具体施工细节见 `docs/v*-plan.md`；早期离线翻译方案已归档至 `docs/archive/bilingual-translation-design.md`（仅作历史参考，不再执行）。
+定位：本项目跨版本演进的顶层架构宪章，定义产品终局、核心契约、分层边界与分阶段路线图。技术栈与视觉设计规范见 [docs/tech-spec.md](tech-spec.md)，各阶段具体施工细节见 `docs/v*-plan.md`；早期离线翻译方案已归档至 `docs/archive/bilingual-translation-design.md`（仅作历史参考，不再执行）。
 
 ---
 
