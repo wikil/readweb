@@ -1,13 +1,13 @@
 # ReadWeb 技术栈与设计规范（Tech Stack & Design Spec）
 
-状态：v1.1 基线（经联网核实版本、许可证、行内公式管线与浏览器扩展兼容性）
+状态：v1.3 基线（随 design.md v1.3 同步：缓存命名空间改为兼容版本、raw / slices 分层、引擎输出清洗、章节级文档身份与冻结章节、版本下限由 spike 实测锁定、深色模式裁图分类；v1.2：经联网核实版本、许可证、行内公式管线与浏览器扩展兼容性，跨平台、远程引擎、尾段扣留、零文本页码锚点）
 关联文档：[docs/design.md](design.md) ｜ [docs/v1-plan.md](v1-plan.md)
 
 ---
 
 ## 1. 运行环境与后端技术栈
 
-结合本机硬件（**Apple M5 Pro / 48GB 统一内存 / macOS arm64**）及最新开源生态核实，确立如下技术基线：
+以开发基准机（**Apple M5 Pro / 48GB 统一内存 / macOS arm64**）为参照、兼顾 Windows / Linux 部署及最新开源生态核实，确立如下技术基线：
 
 | 层级 | 选型与版本基线 | 选型依据与联网核实结论 |
 |---|---|---|
@@ -15,9 +15,11 @@
 | **包管理与构建** | **`uv` (`>=0.9`)** + **`hatchling`**（`src/readweb` 标准布局） | 单一 `pyproject.toml` + `uv.lock` 管理全部依赖、脚本入口与可选插件组。 |
 | **代码质量工具** | **`ruff`**（Lint + Format）+ **`pyright`**（类型检查） | 统一使用 `ruff` 替代 Black/isort/Flake8；明确选用 `pyright` 对核心数据模型与协议接口执行严格类型检查。 |
 | **PDF 探针与光栅化** | **`pypdfium2` (`>=5.0`)** + **`Pillow`** | ⚠️ **许可证排雷**：放弃 `PyMuPDF`（GNU AGPL-3.0 强传染协议），改用基于 Google PDFium 的 **`pypdfium2`（Apache-2.0 / BSD 宽松协议）**——它本身已是 `Docling` 底层依赖，支持高速页面转 PIL/WebP、书签目录（`get_toc()`）提取及坐标裁图。 |
-| **首发 PDF 解析插件** | **`docling` (`>=2.18`)**（MIT 协议，含标准管线与 `Granite-Docling-MLX` VLM 管线） | ⚠️ **行内公式关键核实**：Docling 默认模块化管线的 `do_formula_enrichment` 仅识别独立 `FORMULA` 块，易漏转句内数学符号；而其内置的 **`VlmPipeline`（`Granite-Docling-258M-MLX`）** 支持端到端同时将**行内与独立公式**转为 LaTeX 且支持 Apple MLX 加速。v1 启动首步即实测两条管线的行内公式质量与单页耗时，择优定为默认配置（备选宽松协议插件：`Marker`）。 |
+| **首发 PDF 解析插件** | **`docling`**（MIT 协议，含标准管线与 `Granite-Docling-MLX` VLM 管线；Granite-Docling 需要较新版本，**版本下限由 Task 0a 按实测锁定于 `uv.lock`**，模型 revision 写入插件 `config_hash`） | ⚠️ **行内公式关键核实**：Docling 默认模块化管线的 `do_formula_enrichment` 仅识别独立 `FORMULA` 块，易漏转句内数学符号；而其内置的 **`VlmPipeline`（`Granite-Docling-258M-MLX`）** 支持端到端同时将**行内与独立公式**转为 LaTeX 且支持 Apple MLX 加速。v1 启动首步即实测两条管线（及远程 API 候选）的正文保真、行内公式质量与单页耗时，择优定为默认配置。注意：`Marker` 代码为 **GPL-3.0**、模型权重为修改版 Open RAIL-M，并非宽松协议，只能作为隔离子进程的参照插件。 |
+| **远程解析引擎（可选）** | 第三方解析 API / 自托管解析服务（v1 首发候选：`OXR API`，兼容 OXR Free API、自托管 OXR 与商业 SoMark API，纯 `httpx` 调用） | 与本地引擎实现同一 `PdfParserPlugin` 协议，声明 `remote=True`、`privacy_notice` 与并发上限；首次启用时必须明示文档内容会上传给第三方（及免费接口可能用于模型改进等条款），凭据只保存在本地配置，且 Free API 仅作可选实验/个人引擎而非唯一默认引擎。 |
 | **Web 服务与实时推送** | **`FastAPI` (`>=0.115`)** + **`uvicorn`** + **`Jinja2`** | 原生异步支持，v1 承载本地网页阅读与静态资源服务，v2 无缝承载文件上传队列与 `StreamingResponse`（SSE 渐进解锁推送）。 |
-| **数据校验与存储** | **`Pydantic v2`** + 内容寻址文件分片（v2+ 可选 `SQLite`） | 文档按内容短哈希标识，分片按解析器隔离序列化至 `local/store/<doc_id>/slices/<parser_id>/`。 |
+| **数据校验与存储** | **`Pydantic v2`** + 内容寻址文件分片（v2+ 可选 `SQLite`） | 文档以源文件 sha256 前 12 位标识（与文件名无关），导入时复制源文件入库；分片按 `<engine>@<compat_version>-<config_hash>` 隔离（补丁升级不使缓存失效，精确版本记录在分片内），引擎原始结果存 `raw/`、归一化结果存 `slices/`（可从 `raw/` 重算），全部原子写入（存储结构见 v1-plan §2.4）。 |
+| **HTML 清洗** | **`nh3`**（MIT，Rust `ammonia` 的 Python 绑定） | 解析引擎产出的 `table_html` 等 HTML 片段视为不可信输入，按白名单清洗后才进入模板；链接协议限定 `http` / `https` / `mailto` / `#`。 |
 
 > **开源协议合规红线**：主干核心依赖一律限定在 **MIT / Apache-2.0 / BSD** 等宽松许可证范围内；若后续实验引入 AGPL 类可选解析插件（如 `MinerU` 部分组件或 `PyMuPDF4LLM`），必须通过独立可选依赖组及子进程边界严格隔离，绝不混入主包依赖。
 
@@ -34,25 +36,28 @@
 
 1. **单向不可逆 DOM 解锁（One-Way Unlock）**：
    - 未解锁分片以 `<section class="slice-placeholder" translate="no">` 按原页真实宽高比渲染清晰原页图占位；
-   - 解析完成后，前端接收服务端渲染好的干净 HTML 片段，执行**唯一一次**节点替换（相邻跨页断段在接入时合并至同一 `<p>`）；
-   - 一旦解锁为正文 DOM，框架绝不再重刷该区域——既让沉浸式翻译的 `MutationObserver` 自动感知新段落并立即翻译，又杜绝冲掉已生成的双语译文或划词高亮。
+   - 解析完成后，**服务端**负责拼好跨页缝合后的干净 HTML 片段；未闭合的尾段先扣留，等下一页就绪后合并成完整段落（尾段扣留，见 design.md §2.2）；
+   - 前端先在 `<template>` 中完成 KaTeX 渲染，片段完全定型后再执行**唯一一次**节点插入；
+   - 一旦解锁为正文 DOM，就绝不再重刷该区域——既让沉浸式翻译的 `MutationObserver` 自动感知新段落并立即翻译，又杜绝冲掉已生成的双语译文或划词高亮。
 2. **原生浏览器组件优先**：
    - 原页图像核对弹层直接使用 HTML5 原生 `<dialog>`（自带焦点管理、`Esc` 关闭与 `::backdrop` 遮罩）；
    - 视口滚动探测直接使用原生 `IntersectionObserver`；
    - 折叠目录在窄屏下优先利用 `<details>/<summary>` 渐进增强。
 3. **渐进解锁关键工程约束（v2 落地规范备忘）**：
-   - **推理进程隔离**：CPU / MPS / MLX 模型推理属于计算密集阻塞操作，严禁直接跑在 FastAPI `asyncio` 事件循环内，必须放入独立工作进程池（`ProcessPoolExecutor` 或独立 Worker 子进程）执行。
+   - **推理隔离与按引擎并发**：本地 CPU / MPS / MLX / CUDA 推理属于计算密集阻塞操作，严禁跑在 FastAPI `asyncio` 事件循环内，必须放进独立 Worker 子进程；本地加速器引擎只开**单个 Worker**（多进程争抢同一加速器没有收益）。远程 API 引擎按自身声明的 `max_concurrency` 异步并发请求。
    - **视口滚动锚定**：占位图替换为流式 HTML 前后高度会发生变化，需配合 CSS `overflow-anchor` 及以当前视口锚点为基准的滚动偏移补偿，防止阅读视线跳动。
-   - **稳定 URL 与无书签退化**：阅读路由采用内容哈希 ID（如 `/read/attention-a1b2c3d4`），确保 Hypothesis 等批注插件跨会话精准定位；对不含书签目录（TOC）的 PDF，初始退化展示页码导览并在解析过程中渐进提取章节标题补全目录。
+   - **稳定 URL 与无书签退化**：阅读路由以章节为单元、以内容哈希寻址（如 `/read/8f3c2a19d4e1/ch03-...`），章节划分导入即冻结；每个章节页在 `<head>` 声明精确到章节的 `dc.identifier`，并以 `dc.relation.ispartof` 指向整本书，确保 Hypothesis 等批注插件跨会话、跨端口精准定位且不跨章串扰；对不含书签目录（TOC）的 PDF，按固定页数分组作为章节并永久保持，解析中提取到的标题只补全侧边导航，不重新分组。
 
 ### 2.2 数学公式与代码渲染规范
 
-- **首发公式引擎**：本地离线打包 **`KaTeX`（`v0.19.1` 最新稳定版）+ 官方 `contrib/copy-tex` 扩展**（统一存放于 `src/readweb/renderer/static/vendor/katex/`，绝不依赖外网 CDN）。
-  - *注*：现代浏览器已全面原生支持 MathML Core（可通过 `Temml` 输出），当前首发选 `KaTeX` 取其跨浏览器像素级排版一致性，同时在代码层收口为单一渲染函数，保留平滑切换能力。
-- **容错兜底**：KaTeX 渲染统一开启 `throwOnError: false`，个别 OCR 残损的 LaTeX 语法以柔和琥珀色源码提示展示，绝不导致整页脚本中断；独立公式旁提供一键切换查看原书裁剪图。
+- **首发公式引擎**：本地离线打包 **`KaTeX`（锁定 `v0.19.1`，版本号记录在 vendor 目录中）+ 官方 `contrib/copy-tex` 扩展**（统一存放于 `src/readweb/renderer/static/vendor/katex/`，绝不依赖外网 CDN）。
+  - *注*：现代浏览器已全面原生支持 MathML Core（可通过 `Temml` 或服务端转换输出），当前首发选 `KaTeX` 取其跨浏览器像素级排版一致性，同时在代码层收口为单一渲染函数，保留平滑切换能力。
+  - *待实测*：KaTeX 默认输出 HTML + MathML 双层，段落 `textContent` 中公式文本可能重复，影响翻译插件与 Hypothesis 锚点；服务端直接输出原生 MathML 可彻底消除“先渲染再插入”的竞态。两者在 v1 Task 0b 中对照实测，结论决定是否切换。
+- **安全与容错**：KaTeX 保持 `trust: false`（禁用 `\href`、`\includegraphics` 等可引入外部资源的命令）并统一开启 `throwOnError: false`，个别 OCR 残损的 LaTeX 语法以柔和琥珀色源码提示展示，绝不导致整页脚本中断；独立公式旁提供一键切换查看原书裁剪图。
 - **插件隔离铁律**：
   - 行内公式：`<span class="math-inline notranslate" translate="no" data-latex="...">...</span>`（必须嵌在 `<p>` 内，使翻译插件将其视为句内不可译名词保留语序）。
-  - 独立公式、代码块、公式编号、页码锚点按钮：一律添加 `translate="no" class="... notranslate"`，且页码等非正文微标附加 `user-select: none` 防止污染划词与复制。
+  - 独立公式、代码块、公式编号、页码锚点按钮：一律添加 `translate="no" class="... notranslate"`。
+  - 页码锚点等非正文标记必须**不含文本节点**，显示文字由 CSS `::before { content: attr(data-label) }` 生成（单靠 `user-select: none` 挡不住插件读取 `textContent`），以免污染翻译、复制与批注锚点。
 
 ---
 
@@ -104,6 +109,7 @@ ReadWeb 的核心界面必须在 **“英文原貌深读”** 与 **“沉浸式
 | `--accent` | `#9A4A17` | `#E08A4B` | 链接、当前目录高亮、原页定位框强调色 |
 
 - **深色模式下的科研插图保护**：学术论文与教材中的坐标图、示意图切勿粗暴全局 `filter: invert(1)`（会导致热力图与多色曲线颜色失真）；在深色模式下统一给透明/白底插图赋予柔和暖灰衬底（`#EAE8E3`）与细圆角内边距，既不刺眼又保真图表原色。
+- **深色模式下的纯文字裁图**：`FallbackBlock`、尾段扣留示意等纯文字区域的原页裁图没有色彩信息需要保真，可用 `filter: invert(1) hue-rotate(180deg)` 并适度降低亮度融入暗底，避免一块块刺眼白斑；由归一化层在裁图元素上标注 `data-crop-kind="text|graphic"` 区分，含图形的裁图沿用上一条暖灰衬底方案。
 
 ---
 
@@ -112,7 +118,9 @@ ReadWeb 的核心界面必须在 **“英文原貌深读”** 与 **“沉浸式
 1. **配置单一入口**：所有工具配置（`uv`、`ruff`、`pyright`、`pytest`、脚本入口 `readweb`）收敛于根目录唯一 `pyproject.toml`，不散落多余配置文件。
 2. **目录边界清晰**：
    - `src/readweb/core/`：纯数据结构（`Slice`, `Block`, `InlineRun`）与内容寻址分片存储，不依赖 Web 框架或具体解析器。
-   - `src/readweb/adapters/`：文档探针、光栅化裁图与纯解析插件实现（`adapters/pdf/plugins/`）。
-   - `src/readweb/renderer/`：跨页合段组装、Jinja2 模板与静态资产（`static/{style.css, reader.js, vendor/katex/}`）。
+   - `src/readweb/adapters/`：文档探针、光栅化裁图与纯解析插件实现（`adapters/pdf/plugins/`，本地与远程引擎；插件只识别，不过滤、不裁图）。
+   - `src/readweb/pipeline/`：解析编排与核心归一化层（页眉页脚过滤、标题校正、兜底裁图、续接信号、文本层完整性校验）；v2 调度器在此。
+   - `src/readweb/renderer/`：章节组装、渲染时跨页缝合与尾段扣留、Jinja2 模板与静态资产（`static/{style.css, reader.js, vendor/katex/}`）。
    - `src/readweb/app/`：FastAPI 路由与 CLI 薄封装。
-3. **契约与快照测试策略**：使用 `pytest` 对核心不变量做自动化断言（所有公式/代码/页码微标必带 `translate="no"` 与 `notranslate`、坐标归一化在 `[0, 1]` 区间、跨页断句正确合并），并保留样本典型页的 HTML 结构快照以便日后横向切换解析插件时直观回归对比。
+3. **契约与快照测试策略**：使用 `pytest` 对核心不变量做自动化断言（所有公式/代码/页码锚点必带 `translate="no"` 与 `notranslate`、页码锚点不含文本节点、坐标归一化在 `[0, 1]` 区间、跨页断句正确合并、无法结构化的区域必有兜底裁图、引擎 HTML 已清洗），并保留典型页的 HTML 结构快照，便于日后横向切换解析插件时直观回归对比。
+4. **测试夹具与仓库红线**：入库的夹具与快照只来自自行合成的样例（`tests/fixtures/`，`.gitignore` 已对其中的 PDF 放行）；契约测试通过回放录制的 `PageResult` 运行，不依赖本地模型或远程 API。基于受版权保护样本（含 arXiv 论文与 TNoC）的产物、快照与公式金标一律只存 `local/`。

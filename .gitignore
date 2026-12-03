@@ -1,5 +1,7 @@
 # Source PDFs and generated PDF artifacts
 *.[pP][dD][fF]
+# Synthetic test fixtures are tracked (never copyrighted samples)
+!tests/fixtures/**/*.[pP][dD][fF]
 
 # Logs and generated output
 *.log
