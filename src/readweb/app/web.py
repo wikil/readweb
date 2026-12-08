@@ -1,17 +1,148 @@
+"""ReadWeb workbench, read-only reader snapshots and progressive reader API."""
+
+import asyncio
+import json
+import os
 import re
+import shutil
+import tempfile
+from collections.abc import Callable
+from contextlib import asynccontextmanager
+from dataclasses import asdict
+from datetime import UTC, datetime
+from hashlib import sha256
 from pathlib import Path
+from time import time
+from typing import Literal
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, HTMLResponse
+import anyio
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    RedirectResponse,
+    Response,
+    StreamingResponse,
+)
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field, ValidationError
+from pypdfium2 import PdfiumError
+from starlette.requests import ClientDisconnect
 
-from readweb.adapters.pdf.adapter import crop_page, page_image
-from readweb.core.models import DocumentMeta, Slice
-from readweb.renderer.render import chapter_html, env
+from readweb.adapters.pdf.adapter import PageLimitExceeded, crop_page, page_image
+from readweb.adapters.pdf.links import load as load_links
+from readweb.adapters.pdf.textlayer import language_for_chapter, probe_with_languages
+from readweb.core.config import (
+    OxrEngineConfig,
+    SettingsUpdate,
+    load_config,
+    public_settings,
+    update_settings,
+)
+from readweb.core.language import detect
+from readweb.core.models import DocumentMeta, ReadingProgress
+from readweb.core.store import Store, load_ready_slice, write_model
+from readweb.pipeline.scheduler import CursorScheduler, ResolveEngine
+from readweb.renderer.flow import (
+    SegmentSlot,
+    assemble_slots,
+    compute_slot_diff,
+    resolve_page_chapter,
+)
+from readweb.renderer.render import (
+    chapter_html,
+    chapter_inputs,
+    env,
+    item_renderer,
+    slice_revision,
+)
+
+from .auth import Security
+from .engines import EngineRegistry, request_target, test_connection
 
 
-def create_app(root: Path) -> FastAPI:
-    app = FastAPI(docs_url=None, redoc_url=None)
+class Cursor(BaseModel):
+    client_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,80}$")
+    chapter_slug: str
+    page: int = Field(ge=1)
+    hidden: bool = False
+
+
+class Reparse(BaseModel):
+    chapter_slug: str
+    page: int | None = Field(default=None, ge=1)
+    engine: str | None = None
+    action: Literal["retry", "remaining", "switch"] = "retry"
+    limit: int = Field(default=8, ge=1, le=5000)
+
+
+def _event(kind, payload):
+    return f"event: {kind}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+def sweep_abandoned_uploads(root: Path) -> None:
+    for directory in root.glob(".trash-*"):
+        if directory.is_dir() and not directory.is_symlink():
+            shutil.rmtree(directory, ignore_errors=True)
+    cutoff = time() - 24 * 60 * 60
+    for path in (root / ".uploads").glob("*.pdf"):
+        try:
+            if (
+                not path.is_symlink()
+                and path.is_file()
+                and path.stat().st_mtime < cutoff
+            ):
+                path.unlink(missing_ok=True)
+        except FileNotFoundError:
+            continue
+
+
+def create_app(
+    root: Path,
+    *,
+    host: str = "127.0.0.1",
+    public_origin: str | None = None,
+    upload_limit: int = 500 * 1024 * 1024,
+    page_limit: int = 5000,
+    resolve_engine: ResolveEngine | None = None,
+    retry_delay: float = 0.5,
+    on_startup: Callable[[], None] | None = None,
+) -> FastAPI:
+    security = Security(root, host, public_origin)
+    registry = EngineRegistry(root, private=security.private)
+    engine_for = resolve_engine or registry.resolve
+    scheduler = CursorScheduler(root, engine_for, retry_delay=retry_delay)
+    render_limiter = anyio.CapacityLimiter(4)
+    mutations = asyncio.Lock()
+
+    async def serialize_mutation():
+        # While the cursor inspects disk, prevent API writes from changing the
+        # selected engine, page overrides or document beneath its queue plan.
+        async with mutations:
+            yield
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        await anyio.to_thread.run_sync(sweep_abandoned_uploads, root)
+        await anyio.to_thread.run_sync(
+            detect,
+            "This example sentence prepares the language detector before the first document is opened.",
+        )
+        if on_startup:
+            asyncio.get_running_loop().call_later(0.2, on_startup)
+        try:
+            yield
+        finally:
+            await scheduler.shutdown()
+
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    app.state.scheduler = scheduler
+
+    def wake_readers():
+        for doc_id in list(scheduler.watchers):
+            scheduler.notify(doc_id)
+
+    security.install(app, wake_readers)
     app.mount(
         "/static",
         StaticFiles(directory=Path(__file__).resolve().parents[1] / "renderer/static"),
@@ -19,67 +150,689 @@ def create_app(root: Path) -> FastAPI:
     )
 
     def doc(doc_id):
-        if not re.fullmatch("[a-f0-9]{12}", doc_id):
+        if not re.fullmatch("[a-f0-9]{12}", doc_id) or doc_id in scheduler.tombstones:
             raise HTTPException(404)
         directory = root / doc_id
-        path = directory / "meta.json"
-        if not path.is_file():
+        try:
+            return directory, DocumentMeta.model_validate_json(
+                (directory / "meta.json").read_bytes()
+            )
+        except FileNotFoundError:
+            raise HTTPException(404) from None
+
+    def chapter_for(meta, slug):
+        chapter = next((c for c in meta.chapters if c.slug == slug), None)
+        if chapter is None:
             raise HTTPException(404)
-        return directory, DocumentMeta.model_validate_json(path.read_bytes())
+        return chapter
+
+    def checked_page(meta, page):
+        if not 1 <= page <= meta.page_count:
+            raise HTTPException(404)
+
+    def page_context(directory, pages, state, default):
+        fallback = default.info.namespace if default else ""
+        ns = {n: state.namespace_for(n, fallback) for n in pages}
+        infos = {
+            namespace: Store.read_engine_info(directory, namespace)
+            for namespace in set(ns.values())
+        }
+        if default and infos.get(fallback) is None:
+            infos[fallback] = default.info
+        ocr = {
+            n: bool(infos[namespace] and infos[namespace].supports_ocr)
+            for n, namespace in ns.items()
+        }
+        return ns, ocr
+
+    def snapshot(directory, meta, chapter):
+        while True:
+            with scheduler.document_lock(meta.doc_id):
+                state = Store.read_state(directory)
+                with scheduler.guard:
+                    blocked = {
+                        (namespace, n)
+                        for did, namespace, n in scheduler.blocked
+                        if did == meta.doc_id
+                    }
+            ns, ocr = page_context(
+                directory,
+                range(chapter.start_page, chapter.end_page + 1),
+                state,
+                engine_for(directory, ""),
+            )
+            inputs = chapter_inputs(
+                directory, chapter, ns, ocr, blocked=blocked, fresh=True
+            )
+            with scheduler.document_lock(meta.doc_id):
+                # A forced replacement can stage an old slice while this
+                # snapshot is being read. Re-read under the new render generation.
+                if Store.read_state(directory).render_gen == state.render_gen:
+                    return state, inputs
+
+    def ready_pages(directory, meta, state):
+        default = engine_for(directory, "")
+        fallback = default.info.namespace if default else ""
+        pages = set()
+        for n in range(1, meta.page_count + 1):
+            ns = state.namespace_for(n, fallback)
+            if (
+                ns
+                and (directory / "engines" / ns / "slices" / f"p{n:04}.json").is_file()
+            ):
+                pages.add(n)
+        return pages
+
+    def resolve_page(directory, meta, page, y=None):
+        checked_page(meta, page)
+        state = Store.read_state(directory)
+        namespace = state.namespace_for(page)
+        if not namespace:
+            spec = engine_for(directory, "")
+            namespace = spec.info.namespace if spec else ""
+        sl = (
+            load_ready_slice(directory / "engines" / namespace, page)
+            if Store.read_engine_info(directory, namespace)
+            else None
+        )
+        links = load_links(directory)
+        chapter = resolve_page_chapter(
+            meta, page, y, sl, links.bookmark_y if links else None
+        )
+        if chapter is None:
+            raise HTTPException(404)
+        return chapter
+
+    def resume_url(directory, meta, state):
+        if p := state.progress:
+            if 1 <= p.page <= meta.page_count:
+                if any(
+                    c.slug == p.chapter_slug and c.start_page <= p.page <= c.end_page
+                    for c in meta.chapters
+                ):
+                    return f"/read/{meta.doc_id}/{p.chapter_slug}#page-{p.page}"
+                return f"/read/{meta.doc_id}/@p{p.page}"
+        return f"/read/{meta.doc_id}/{meta.chapters[0].slug}"
 
     @app.get("/", response_class=HTMLResponse)
     def library():
-        docs = [
-            DocumentMeta.model_validate_json(p.read_bytes())
-            for p in sorted(root.glob("*/meta.json"))
-        ]
-        return env.get_template("library.html").render(documents=docs)
+        cards = []
+        for path in sorted(root.glob("*/meta.json")):
+            if path.parent.name in scheduler.tombstones or not re.fullmatch(
+                "[a-f0-9]{12}", path.parent.name
+            ):
+                continue
+            try:
+                meta = DocumentMeta.model_validate_json(path.read_bytes())
+            except FileNotFoundError:
+                continue
+            state = Store.read_state(path.parent)
+            cards.append(
+                {
+                    "meta": meta,
+                    "state": state,
+                    "ready": len(ready_pages(path.parent, meta, state)),
+                    "resume": resume_url(path.parent, meta, state),
+                }
+            )
+        return env.get_template("library.html").render(documents=cards)
+
+    @app.post("/api/docs", status_code=201)
+    async def upload(request: Request):
+        if (
+            request.headers.get("content-type", "").partition(";")[0].strip().lower()
+            != "application/pdf"
+        ):
+            raise HTTPException(415, "请选择 PDF 文件")
+        filename = request.headers.get("x-filename", "document.pdf")
+        from urllib.parse import unquote
+
+        title = Path(unquote(filename).replace("\\", "/")).stem[:200] or "PDF"
+        uploads = root / ".uploads"
+        uploads.mkdir(parents=True, exist_ok=True)
+        fd, name = tempfile.mkstemp(dir=uploads, suffix=".pdf")
+        temp = Path(name)
+        digest = sha256()
+        total = 0
+        try:
+            with os.fdopen(fd, "wb") as stream:
+
+                def append(chunk):
+                    stream.write(chunk)
+                    digest.update(chunk)
+
+                async for chunk in request.stream():
+                    total += len(chunk)
+                    if total > upload_limit:
+                        raise HTTPException(413, "PDF 超出文件大小限制")
+                    await anyio.to_thread.run_sync(append, chunk)
+            checksum = digest.hexdigest()
+            doc_id = checksum[:12]
+            directory = root / doc_id
+            meta = await anyio.to_thread.run_sync(
+                probe_with_languages, temp, checksum, title, page_limit
+            )
+
+            def publish():
+                if doc_id in scheduler.tombstones and directory.exists():
+                    raise HTTPException(409, "文档正在删除")
+                if (directory / "meta.json").exists():
+                    old = DocumentMeta.model_validate_json(
+                        (directory / "meta.json").read_bytes()
+                    )
+                    if old.sha256 != checksum:
+                        raise HTTPException(409, "文档标识冲突")
+                    return old
+                directory.mkdir(parents=True, exist_ok=True)
+                os.replace(temp, directory / "source.pdf")
+                write_model(directory / "meta.json", meta)
+                return meta
+
+            async with mutations:
+                meta = await anyio.to_thread.run_sync(publish)
+                scheduler.tombstones.discard(doc_id)
+                scheduler.index_document(directory, meta)
+            return {
+                "doc_id": doc_id,
+                "page_count": meta.page_count,
+                "url": f"/read/{doc_id}",
+            }
+        except PageLimitExceeded:
+            raise HTTPException(413, "PDF 超出页数限制") from None
+        except (PdfiumError, ClientDisconnect):
+            raise HTTPException(400, "无法读取 PDF") from None
+        finally:
+            temp.unlink(missing_ok=True)
+
+    @app.delete("/api/docs/{doc_id}", dependencies=[Depends(serialize_mutation)])
+    async def delete(doc_id: str):
+        directory, _ = doc(doc_id)
+        await scheduler.delete(directory, doc_id)
+        return {"deleted": True}
 
     @app.get("/read/{doc_id}", response_class=HTMLResponse)
     def contents(doc_id: str):
-        _, meta = doc(doc_id)
-        return env.get_template("contents.html").render(meta=meta)
+        directory, meta = doc(doc_id)
+        state = Store.read_state(directory)
+        pages = ready_pages(directory, meta, state)
+        counts = {
+            c.slug: sum(n in pages for n in range(c.start_page, c.end_page + 1))
+            for c in meta.chapters
+        }
+        ranges = {
+            c.slug: (
+                meta.pages[c.start_page - 1].label or c.start_page,
+                meta.pages[c.end_page - 1].label or c.end_page,
+            )
+            for c in meta.chapters
+        }
+        return env.get_template("contents.html").render(
+            meta=meta,
+            counts=counts,
+            ranges=ranges,
+            resume=resume_url(directory, meta, state),
+        )
 
     @app.get("/read/{doc_id}/{slug}", response_class=HTMLResponse)
-    def read(doc_id: str, slug: str):
+    def read(doc_id: str, slug: str, y: float | None = Query(None, ge=0, le=1)):
         directory, meta = doc(doc_id)
-        chapter = next((c for c in meta.chapters if c.slug == slug), None)
-        if not chapter:
-            raise HTTPException(404)
-        return chapter_html(directory, meta, chapter)
+        if match := re.fullmatch(r"@p([1-9][0-9]{0,8})", slug):
+            page = int(match[1])
+            chapter = resolve_page(directory, meta, page, y)
+            return RedirectResponse(
+                f"/read/{doc_id}/{chapter.slug}#page-{page}", status_code=302
+            )
+        chapter = chapter_for(meta, slug)
+        state, inputs = snapshot(directory, meta, chapter)
+        return chapter_html(
+            directory,
+            meta,
+            chapter,
+            inputs=inputs,
+            state=state,
+            workbench=True,
+            engines=registry.available(directory),
+        )
+
+    @app.get("/api/docs/{doc_id}/resolve-page")
+    def jump(
+        doc_id: str,
+        q: str = Query(min_length=1, max_length=100),
+        kind: Literal["printed", "physical", "auto"] = "auto",
+        y: float | None = Query(None, ge=0, le=1),
+    ):
+        directory, meta = doc(doc_id)
+        label = q.strip().casefold()
+        numbers = {
+            p.index
+            for p in meta.pages
+            if kind != "physical" and p.label and p.label.casefold() == label
+        }
+        if (
+            kind != "printed"
+            and label.isascii()
+            and label.isdecimal()
+            and 1 <= int(label) <= meta.page_count
+        ):
+            numbers.add(int(label))
+        return [
+            {
+                "page": n,
+                "label": meta.pages[n - 1].label or str(n),
+                "chapter_title": (ch := resolve_page(directory, meta, n, y)).title,
+                "url": f"/read/{doc_id}/{ch.slug}#page-{n}",
+            }
+            for n in sorted(numbers)
+        ]
+
+    @app.post("/api/docs/{doc_id}/cursor", dependencies=[Depends(serialize_mutation)])
+    async def cursor(doc_id: str, body: Cursor):
+        directory, meta = await anyio.to_thread.run_sync(doc, doc_id)
+        chapter = chapter_for(meta, body.chapter_slug)
+        if not chapter.start_page <= body.page <= chapter.end_page:
+            raise HTTPException(422, "页码不在本章")
+        if body.hidden:
+            scheduler.expire_cursor(doc_id, body.client_id)
+        else:
+            scheduler.index_document(directory, meta)
+            scheduler.begin_cursor(doc_id, body.client_id)
+            pages = await anyio.to_thread.run_sync(
+                scheduler.cursor,
+                directory,
+                meta,
+                body.page,
+                chapter.start_page,
+                chapter.end_page,
+            )
+            scheduler.apply_cursor(directory, meta, body.client_id, pages)
+        return {"queued": len(scheduler.pending)}
+
+    @app.post("/api/docs/{doc_id}/progress")
+    def progress(doc_id: str, body: ReadingProgress):
+        directory, meta = doc(doc_id)
+        chapter = chapter_for(meta, body.chapter_slug)
+        if (
+            not chapter.start_page <= body.page <= chapter.end_page
+            or body.updated_at.tzinfo is None
+        ):
+            raise HTTPException(422, "无效的阅读进度")
+
+        def update(state):
+            if state.progress is None or body.updated_at >= state.progress.updated_at:
+                state.progress = body
+            state.last_opened_at = datetime.now(UTC)
+
+        with scheduler.document_lock(doc_id):
+            if doc_id in scheduler.tombstones:
+                raise HTTPException(404)
+            state = Store.update_state(directory, update)
+        return state.progress
+
+    @app.post("/api/docs/{doc_id}/reparse", dependencies=[Depends(serialize_mutation)])
+    async def reparse(doc_id: str, body: Reparse):
+        directory, meta = doc(doc_id)
+        chapter = chapter_for(meta, body.chapter_slug)
+        if body.engine and (
+            (requested := engine_for(directory, body.engine)) is None
+            or requested.factory is None
+        ):
+            raise HTTPException(409, "解析引擎不可用，请安装对应依赖或检查引擎设置")
+        if (
+            body.page is not None
+            and not chapter.start_page <= body.page <= chapter.end_page
+        ):
+            raise HTTPException(422, "页码不在本章")
+        lo, hi = (
+            (body.page, body.page)
+            if body.page is not None
+            else (chapter.start_page, chapter.end_page)
+        )
+        state = Store.read_state(directory)
+        jobs = []
+        overrides = {}
+        invalidate = False
+        for n in range(lo, hi + 1):
+            current = state.namespace_for(n)
+            if not current and (default := engine_for(directory, "")):
+                current = default.info.namespace
+            cached = (
+                load_ready_slice(directory / "engines" / current, n)
+                if current
+                else None
+            )
+            if body.action == "remaining" and cached is not None:
+                continue
+            spec = engine_for(directory, body.engine or current)
+            if spec is None or spec.factory is None:
+                continue
+            target = spec.info.namespace
+            switching = body.action == "switch" or target != current
+            if switching or not state.namespace_for(n):
+                overrides[n] = target
+            if (
+                body.action == "retry"
+                and body.page is None
+                and cached
+                and cached.status == "ok"
+            ):
+                continue
+            key = doc_id, target, n
+            working = key in scheduler.pending or any(
+                k == key for k, _ in scheduler.active
+            )
+            force = (
+                body.action == "retry"
+                and not switching
+                and (cached is not None or working)
+            )
+            jobs.append((n, spec, force))
+            invalidate = invalidate or (cached is not None and (force or switching))
+            if body.action == "remaining" and len(jobs) >= body.limit:
+                break
+        if not jobs and (body.page is not None or body.action == "switch"):
+            raise HTTPException(409, "解析引擎不可用，请启用引擎并确认隐私设置")
+        updated = await anyio.to_thread.run_sync(
+            scheduler.reparse, directory, meta, jobs, overrides, invalidate
+        )
+        return {
+            "queued": len(jobs),
+            "render_gen": updated.render_gen,
+            "reload": updated.render_gen != state.render_gen,
+        }
+
+    @app.head("/api/docs/{doc_id}/chapters/{slug}/events")
+    def event_status(doc_id: str, slug: str):
+        _, meta = doc(doc_id)
+        chapter_for(meta, slug)
+        return Response(status_code=204, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/docs/{doc_id}/chapters/{slug}/events")
+    async def events(
+        doc_id: str,
+        slug: str,
+        request: Request,
+        gen: int,
+        slots: str = Query("", max_length=160000),
+        client_id: str | None = Query(None, pattern=r"^[a-zA-Z0-9_-]{1,80}$"),
+    ):
+        directory, meta = doc(doc_id)
+        chapter = chapter_for(meta, slug)
+        tracked = slots.split(",") if slots else []
+        if len(set(tracked)) != len(tracked):
+            raise HTTPException(422, "无效的占位列表")
+
+        async def stream():
+            nonlocal tracked
+            dirty = scheduler.subscribe(doc_id)
+            if client_id:
+                scheduler.attached(doc_id, client_id)
+            last_status = None
+            try:
+                while not await request.is_disconnected():
+                    dirty.clear()
+                    if not security.can_read(request):
+                        yield _event("status", {"login_required": True})
+                        return
+                    if doc_id in scheduler.tombstones:
+                        yield _event("gone", {})
+                        return
+                    if scheduler.closed:
+                        return
+                    state, (slices, index, ns, ocr) = await anyio.to_thread.run_sync(
+                        snapshot, directory, meta, chapter
+                    )
+                    if doc_id in scheduler.tombstones:
+                        yield _event("gone", {})
+                        return
+                    if state.render_gen != gen:
+                        yield _event("invalidate", {"render_gen": state.render_gen})
+                        return
+                    language = language_for_chapter(meta, chapter.slug, index)
+                    statuses = {
+                        n: scheduler.status[doc_id, ns[n], n]
+                        for n in ns
+                        if (doc_id, ns[n], n) in scheduler.status
+                    }
+                    status = {
+                        "pages": statuses,
+                        "language": language,
+                        "engine_error": (
+                            "解析引擎鉴权失败或配额不足，请检查设置后重试"
+                            if scheduler.engine_config_errors.keys() & ns.values()
+                            else None
+                        ),
+                        "engine_enabled": any(
+                            (spec := engine_for(directory, name)) is not None
+                            and spec.factory
+                            for name in set(ns.values())
+                        ),
+                    }
+                    if status != last_status:
+                        last_status = status
+                        yield _event("status", status)
+                    missing = {
+                        int(match[1])
+                        for slot in tracked
+                        if (match := re.fullmatch(r"p(\d{4,}):full", slot))
+                        and chapter.start_page <= int(match[1]) <= chapter.end_page
+                    }
+                    old_slices = {n: sl for n, sl in slices.items() if n not in missing}
+                    old_index = index
+                    if index and any(
+                        index.states[n - 1] == "none" and not ocr[n] for n in missing
+                    ):
+                        states = index.states[:]
+                        for n in missing:
+                            if states[n - 1] == "none" and not ocr[n]:
+                                states[n - 1] = "ok"
+                        old_index = index.model_copy(update={"states": states})
+                    old = assemble_slots(meta, chapter, old_slices, old_index, ns, ocr)
+                    latest = assemble_slots(meta, chapter, slices, index, ns, ocr)
+                    if [
+                        item.id for item in old if isinstance(item, SegmentSlot)
+                    ] != tracked:
+                        yield _event("invalidate", {"render_gen": state.render_gen})
+                        return
+                    try:
+                        changes = compute_slot_diff(
+                            old, latest, item_renderer(meta, chapter, slices, index, ns)
+                        )
+                    except ValueError:
+                        yield _event("invalidate", {"render_gen": state.render_gen})
+                        return
+                    if changes:
+                        tracked = [
+                            item.id for item in latest if isinstance(item, SegmentSlot)
+                        ]
+                        yield _event(
+                            "unlock", {"batches": [asdict(batch) for batch in changes]}
+                        )
+                    try:
+                        await asyncio.wait_for(dirty.wait(), 10)
+                    except TimeoutError:
+                        yield ": heartbeat\n\n"
+            finally:
+                scheduler.unsubscribe(doc_id, dirty)
+                if client_id:
+                    scheduler.detached(doc_id, client_id)
+
+        return StreamingResponse(
+            stream(),
+            media_type="text/event-stream",
+            headers={"X-Accel-Buffering": "no", "Cache-Control": "no-cache"},
+        )
+
+    @app.get("/api/settings")
+    def get_settings():
+        return public_settings(load_config(root))
+
+    @app.post("/api/settings")
+    async def settings(body: SettingsUpdate):
+        try:
+            base_url = OxrEngineConfig.validate_url(body.base_url)
+            if security.private and body.enabled:
+                await anyio.to_thread.run_sync(request_target, base_url, True)
+        except (ValidationError, ValueError, OSError):
+            raise HTTPException(422, "解析端点无效") from None
+        async with mutations:
+            return save_settings(body)
+
+    def save_settings(body: SettingsUpdate):
+        try:
+            config = load_config(root)
+            before = engine_for(root, "")
+            value = update_settings(root, body)
+        except (ValidationError, ValueError, OSError):
+            raise HTTPException(422, "解析端点无效") from None
+        revoked_pinned = 0
+        if config.oxr.dispatch_identity() != value.oxr.dispatch_identity():
+            revoked_pinned = scheduler.revoke_remote_jobs(
+                registry.oxr_namespace(config.oxr)
+            )
+        if (
+            config.oxr.max_concurrency != value.oxr.max_concurrency
+            or config.oxr.base_url != value.oxr.base_url
+        ):
+            scheduler.set_remote_capacity(
+                registry.oxr_namespace(value.oxr), value.oxr.max_concurrency
+            )
+        after = engine_for(root, "")
+
+        def capabilities(spec):
+            return (
+                (spec.info.namespace, spec.info.supports_ocr) if spec else ("", False)
+            )
+
+        if capabilities(before) != capabilities(after):
+            for path in root.glob("*/meta.json"):
+                directory, doc_id = path.parent, path.parent.name
+                if not re.fullmatch("[a-f0-9]{12}", doc_id):
+                    continue
+                with scheduler.document_lock(doc_id):
+                    if doc_id in scheduler.tombstones or not path.is_file():
+                        continue
+                    meta = DocumentMeta.model_validate_json(path.read_bytes())
+                    state = Store.read_state(directory)
+                    pages = range(1, meta.page_count + 1)
+                    if page_context(directory, pages, state, before) == page_context(
+                        directory, pages, state, after
+                    ):
+                        continue
+                    Store.update_state(
+                        directory,
+                        lambda state: setattr(
+                            state, "render_gen", state.render_gen + 1
+                        ),
+                    )
+                scheduler.notify(doc_id)
+        return {**public_settings(value), "revoked_pinned_jobs": revoked_pinned}
+
+    @app.post("/api/settings/test-engine")
+    def engine_test():
+        try:
+            return {"ok": test_connection(load_config(root).oxr, security.private)}
+        except ValueError:
+            raise HTTPException(422, "测试端点或返回结果无效") from None
+        except Exception:
+            raise HTTPException(502, "无法连接解析引擎") from None
+
+    def asset_commit(doc_id, directory, action):
+        with scheduler.document_lock(doc_id):
+            if (
+                doc_id in scheduler.tombstones
+                or not (directory / "meta.json").is_file()
+            ):
+                raise HTTPException(404)
+            action()
 
     @app.get("/assets/{doc_id}/pages/{page}")
-    def original(doc_id: str, page: int):
+    async def original(doc_id: str, page: int, request: Request):
         directory, meta = doc(doc_id)
-        if not 1 <= page <= meta.page_count:
-            raise HTTPException(404)
-        return FileResponse(page_image(directory, page), media_type="image/webp")
+        checked_page(meta, page)
+
+        def render():
+            if anyio.from_thread.run(request.is_disconnected):
+                raise HTTPException(499)
+            return page_image(
+                directory, page, lambda action: asset_commit(doc_id, directory, action)
+            )
+
+        try:
+            path = await anyio.to_thread.run_sync(
+                render, limiter=render_limiter, abandon_on_cancel=True
+            )
+        except (FileNotFoundError, PdfiumError):
+            raise HTTPException(404) from None
+        return FileResponse(
+            path,
+            media_type="image/webp",
+            headers={"Cache-Control": "private, max-age=31536000, immutable"},
+        )
 
     @app.get("/assets/{doc_id}/{namespace}/{kind}/{name}")
-    def crop(doc_id: str, namespace: str, kind: str, name: str):
+    def crop(doc_id: str, namespace: str, kind: str, name: str, v: str | None = None):
         directory, meta = doc(doc_id)
         if not re.fullmatch(r"[\w.-]+@[\w.-]+-[a-f0-9]{8}", namespace):
             raise HTTPException(404)
         engine = directory / "engines" / namespace
-        match = re.fullmatch(r"p(\d{4,})-b\d{2,}", name.removesuffix(".webp"))
-        if not match:
+        match = re.fullmatch(r"p(\d{4,8})-b\d{2,}", name.removesuffix(".webp"))
+        if not match or kind not in {"held", "block", "crops"}:
             raise HTTPException(404)
-        if kind in {"held", "block"}:
-            page = int(match[1])
-            sp = engine / "slices" / f"p{page:04}.json"
-            if not sp.exists():
+        page = int(match[1])
+        checked_page(meta, page)
+        key = name.removesuffix(".webp")
+        target = engine / "crops" / (key + ".webp")
+        if v or kind != "crops" or not target.exists():
+            sl = load_ready_slice(engine, page)
+            if sl is None:
                 raise HTTPException(404)
-            sl = Slice.model_validate_json(sp.read_bytes())
-            allowed = {"paragraph"} if kind == "held" else {"paragraph", "equation"}
-            b = next((b for b in sl.blocks if b.id == name and b.type in allowed), None)
-            if not b or not b.bbox:
+            revision = slice_revision(sl)
+            if v is not None and v != revision:
                 raise HTTPException(404)
-            if not (engine / "crops" / (name + ".webp")).exists():
-                crop_page(directory, engine, page, name, b.bbox)
-            name += ".webp"
-        elif kind != "crops" or not name.endswith(".webp"):
-            raise HTTPException(404)
-        target = engine / "crops" / name
+            b = next(
+                (
+                    b
+                    for b in sl.blocks
+                    if b.id == key
+                    and (
+                        kind == "held"
+                        or (kind == "block" and b.type == "equation")
+                        or (
+                            kind == "crops"
+                            and b.type in {"figure", "table", "fallback"}
+                            and b.crop == name
+                        )
+                    )
+                ),
+                None,
+            )
+            if b is None or not b.bbox:
+                raise HTTPException(404)
+            if kind != "crops" or not target.exists():
+                revised = f"{key}-{revision}.webp"
+                target = engine / "crops" / revised
+                if not target.exists():
+                    try:
+
+                        def save(action):
+                            current = load_ready_slice(engine, page)
+                            if current is None or slice_revision(current) != revision:
+                                raise HTTPException(404)
+                            action()
+
+                        crop_page(
+                            directory,
+                            engine,
+                            page,
+                            key,
+                            b.bbox,
+                            revision,
+                            lambda action: asset_commit(
+                                doc_id, directory, lambda: save(action)
+                            ),
+                        )
+                    except (FileNotFoundError, PdfiumError):
+                        raise HTTPException(404) from None
         if not target.is_file():
             raise HTTPException(404)
         return FileResponse(target, media_type="image/webp")

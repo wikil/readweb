@@ -1,0 +1,6 @@
+{% extends "base.html" %}
+{% block title %}登录 · ReadWeb{% endblock %}
+{% block head %}<script type="module" src="/static/workbench.js"></script>{% endblock %}
+{% block body %}<main class="listing"><h1>登录 ReadWeb</h1>
+<form id="login-form"><label>访问口令 <input type="password" name="token" required autofocus autocomplete="current-password"></label> <button>登录</button><output id="login-status" role="status"></output></form>
+</main>{% endblock %}

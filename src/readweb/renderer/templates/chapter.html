@@ -1,5 +1,34 @@
 {% extends "base.html" %}{% block language %}{{ language }}{% endblock %}{% block title %}{{ chapter.title }} · {{ meta.title }}{% endblock %}
-{% block head %}<meta name="dc.identifier" content="urn:x-readweb:sha256:{{meta.sha256}}/{{chapter.slug}}"><meta name="dc.relation.ispartof" content="urn:x-readweb:sha256:{{meta.sha256}}"><script defer src="/static/reader.js"></script>{% endblock %}
-{% block body %}<main><nav class="contents" lang="zh-CN" translate="no"><details><summary>目录</summary><ul>{% for c in meta.chapters %}<li><a href="/read/{{ meta.doc_id }}/{{ c.slug }}"{% if c==chapter %} aria-current="page"{% endif %}>{{ c.title }}</a></li>{% endfor %}{% for title,anchor in navigation %}<li><a href="#{{ anchor }}">{{ title }}</a></li>{% endfor %}</ul></details></nav>
-<article>{% for item in items %}{{ item }}{% endfor %}</article></main>
-<dialog lang="zh-CN" translate="no" aria-label="原页对照"><form method="dialog"><button>关闭</button></form><div class="original"><img alt="原页"><span hidden></span></div></dialog>{% endblock %}
+{% block head %}<meta name="dc.identifier" content="urn:x-readweb:sha256:{{meta.sha256}}/{{chapter.slug}}"><meta name="dc.relation.ispartof" content="urn:x-readweb:sha256:{{meta.sha256}}"><script type="module" src="/static/reader.js"></script>{% endblock %}
+{% block body %}
+{% if workbench %}<div class="reader-controls notranslate" translate="no" lang="zh-CN">
+  <output id="current-page"></output>
+  <button type="button" data-dialog="jump-dialog">跳页</button>
+  <button type="button" data-dialog="parse-dialog">解析选项</button>
+  <a href="/#settings">引擎设置</a>
+</div>
+<div id="reader-notice" class="reader-notice notranslate" translate="no" role="status" hidden><span></span> <a href="/#settings" hidden>设置</a><button type="button" hidden></button></div>
+{% endif %}
+<main><nav class="contents" lang="zh-CN" translate="no"><details><summary>目录</summary><ul>{% for c in meta.chapters %}<li><a href="/read/{{ meta.doc_id }}/{{ c.slug }}"{% if c==chapter %} aria-current="page"{% endif %}>{{ c.title }}</a></li>{% endfor %}{% for title,anchor in navigation %}<li><a href="#{{ anchor }}">{{ title }}</a></li>{% endfor %}</ul></details></nav>
+<article{% if workbench %} data-doc="{{ meta.doc_id }}" data-chapter="{{ chapter.slug }}" data-render-gen="{{ state.render_gen }}" data-progress='{{ progress_json|tojson }}' data-page-labels='{{ meta.pages[chapter.start_page-1:chapter.end_page]|map(attribute="label")|list|tojson }}' data-start-page="{{ chapter.start_page }}"{% endif %}>{% for item in items %}{{ item }}{% endfor %}</article></main>
+<dialog id="original-dialog" lang="zh-CN" translate="no" aria-label="原页对照"><form method="dialog"><button>关闭</button></form><div class="original"><img alt="原页"><span hidden></span></div></dialog>
+{% if workbench %}
+<dialog id="jump-dialog" class="form-dialog" lang="zh-CN" translate="no" aria-label="跳页">
+  <form id="jump-form"><label>页码 <input name="q" required autofocus maxlength="100"></label>
+  <label>类型 <select name="kind"><option value="printed">印刷页码</option><option value="physical">PDF 物理页</option></select></label>
+  <button>查找</button></form><ul id="jump-results"></ul>
+  <form method="dialog"><button>关闭</button></form>
+</dialog>
+<dialog id="parse-dialog" class="form-dialog" lang="zh-CN" translate="no" aria-label="解析选项">
+  <form id="parse-form">
+    <label>范围 <select name="scope"><option value="page">当前页</option><option value="chapter">本章</option></select></label>
+    <label>操作 <select name="action"><option value="retry">重试解析</option><option value="remaining">解析未完成的页面</option><option value="switch">切换引擎</option></select></label>
+    <label>引擎 <select name="engine"><option value="">当前引擎</option>{% for name,label in engines %}<option value="{{ name }}">{{ label }}</option>{% endfor %}</select></label>
+    <label>最多页数 <input type="number" name="limit" value="8" min="1" max="5000"></label>
+    <p>重新生成已解析的页面会刷新本章，浏览器翻译将重新运行。</p>
+    <button>确认</button><output id="parse-result" role="status"></output>
+  </form>
+  <form method="dialog"><button>取消</button></form>
+</dialog>
+{% endif %}
+{% endblock %}

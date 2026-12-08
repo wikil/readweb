@@ -1,9 +1,26 @@
 import re
+from urllib.parse import urlsplit
 
 from .models import InlineRun, MathRun, TextRun
 
 _CURRENCY_RE = re.compile(r"\d+(?:,\d{3})*(?:\.\d+)?(?=(?:\s|$|[.,;:!?-]))")
 _PROSE_WORD_RE = re.compile(r"(?<!\\)\b[A-Za-z]{2,}\b")
+
+
+def safe_href(value: str | None) -> str | None:
+    if not value or any(c.isspace() or ord(c) < 32 for c in value) or "\\" in value:
+        return None
+    if value.startswith("#"):
+        return value
+    try:
+        url = urlsplit(value)
+        if (url.scheme in {"https", "http"} and url.hostname) or (
+            url.scheme == "mailto" and url.path
+        ):
+            return value
+    except ValueError:
+        pass
+    return None
 
 
 def _looks_like_currency(text: str, op_end: int, close_start: int | None) -> bool:

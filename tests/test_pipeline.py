@@ -9,7 +9,7 @@ from conftest import FIXTURES
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from readweb.adapters.pdf.adapter import crop_page, probe, visible_bbox
+from readweb.adapters.pdf.adapter import PDF_GATE, crop_page, probe, visible_bbox
 from readweb.adapters.pdf.plugin_base import RawBlock
 from readweb.adapters.pdf.plugins.oxr import split_math
 from readweb.adapters.pdf.textlayer import confidence, ensure
@@ -81,7 +81,11 @@ def test_source_coordinates(tmp_path):
     shutil.copyfile(source, directory / "source.pdf")
     meta = probe(source, "abcd", "target")
     assert (meta.pages[0].width_pt, meta.pages[0].height_pt) == (150, 220)
-    with pdf.PdfDocument(source) as pdfdoc, closing(pdfdoc[0]) as page:
+    with (
+        PDF_GATE.acquire(),
+        pdf.PdfDocument(source) as pdfdoc,
+        closing(pdfdoc[0]) as page,
+    ):
         box = visible_bbox(page, (70, 90, 110, 120))
     assert box == pytest.approx((40 / 150, 30 / 220, 70 / 150, 70 / 220), abs=0.0001)
     name = crop_page(directory, tmp_path, 1, "target", box)
@@ -100,7 +104,7 @@ def test_source_coordinates(tmp_path):
 
 def test_html_snapshot(ready):
     store, d, mta, e, p = ready
-    client = TestClient(create_app(store.root))
+    client = TestClient(create_app(store.root), base_url="http://localhost")
     url = f"/read/{mta.doc_id}"
     for path in ("/", url, url + "/full", f"/assets/{mta.doc_id}/pages/1"):
         assert client.get(path).status_code == 200
@@ -110,6 +114,8 @@ def test_html_snapshot(ready):
     assert dom.select_one('meta[name="dc.relation.ispartof"]')["content"].endswith(
         mta.sha256
     )
+    assert dom.article["data-render-gen"] == "1"
+    dom.article.attrs.clear()
     assert str(dom.article).strip() == (FIXTURES / "article.html").read_text().strip()
     assert all(
         not x.contents and x["translate"] == "no" for x in dom.select(".page-marker")
@@ -150,7 +156,9 @@ def test_visible_fault(library, fault):
         b.confidence = 0.1
     sl = list(parse(d, meta, e, p, [1]))[0][1]
     dom = BeautifulSoup(
-        TestClient(create_app(store.root)).get(f"/read/{meta.doc_id}/full").text,
+        TestClient(create_app(store.root), base_url="http://localhost")
+        .get(f"/read/{meta.doc_id}/full")
+        .text,
         "html.parser",
     )
     if fault in {"missing", "dropped"}:
@@ -161,7 +169,10 @@ def test_visible_fault(library, fault):
         img = dom.select_one("[data-flag] img")
         assert (
             img
-            and TestClient(create_app(store.root)).get(img["src"]).status_code == 200
+            and TestClient(create_app(store.root), base_url="http://localhost")
+            .get(img["src"])
+            .status_code
+            == 200
         )
 
 
@@ -202,7 +213,7 @@ def test_semantics_and_sanitization(library):
         and blocks[5].items[0].children
         and blocks[6].role == "toc"
     )
-    client = TestClient(create_app(store.root))
+    client = TestClient(create_app(store.root), base_url="http://localhost")
     dom = BeautifulSoup(client.get(f"/read/{meta.doc_id}/full").text, "html.parser")
     assert dom.article.strong.text == "<unsafe>" and not dom.article.find("unsafe")
     assert not dom.article.select("script,[onclick],a[href^=javascript]")
@@ -249,17 +260,21 @@ def test_pdfium_discretionary_hyphen_and_panel_caption(library):
     assert sl.signals.starts_continuation
 
 
-def test_refresh_on_read_uses_only_raw(ready, monkeypatch):
+def test_read_serves_v1_slice_and_leaves_raw_only_page_pending(ready, monkeypatch):
     store, d, meta, e, p = ready
+    old_slice = (e / "slices/p0001.json").read_bytes()
+    (e / "slices/p0002.json").unlink()
+    (d / "textlayer.json").unlink()
+    (d / "links.json").unlink()
     monkeypatch.setattr(norm, "VERSION", "web-rebuild")
-    dom = TestClient(create_app(store.root)).get(f"/read/{meta.doc_id}/full")
-    assert dom.status_code == 200 and p.calls == [1, 2]
-    assert (
-        m.Slice.model_validate_json(
-            (e / "slices/p0001.json").read_bytes()
-        ).normalizer_version
-        == "web-rebuild"
+    dom = TestClient(create_app(store.root), base_url="http://localhost").get(
+        f"/read/{meta.doc_id}/full"
     )
+    assert dom.status_code == 200 and p.calls == [1, 2]
+    assert (e / "slices/p0001.json").read_bytes() == old_slice
+    assert not (e / "slices/p0002.json").exists()
+    assert not (d / "textlayer.json").exists() and not (d / "links.json").exists()
+    assert 'data-slot="p0002:full"' in dom.text
 
 
 @pytest.mark.parametrize("expr", [r"0.25\times", r"2 \times 3", "0.02", "3.2 + x"])
@@ -321,7 +336,7 @@ def test_remote_transport_posts_only_selected_page(library, monkeypatch):
                     },
                 },
             )
-        return httpx.Response(429)
+        return httpx.Response(429, headers={"Retry-After": "12"})
 
     plugin.client = httpx.Client(transport=httpx.MockTransport(reply))
     try:
@@ -336,13 +351,14 @@ def test_remote_transport_posts_only_selected_page(library, monkeypatch):
         and ok.provenance["model"] == "example"
     )
     assert failed.status == "failed" and "429" in failed.error
+    assert failed.error_kind == "rate_limited" and failed.retry_after == 12
 
 
 def test_imported_before_engine_is_ready(tmp_path):
     from readweb.core.store import Store
 
     d, meta = Store(tmp_path).import_pdf(FIXTURES / "flow.pdf", probe)
-    client = TestClient(create_app(tmp_path))
+    client = TestClient(create_app(tmp_path), base_url="http://localhost")
     res = client.get(f"/read/{meta.doc_id}/full")
     assert (
         res.status_code == 200
@@ -361,7 +377,7 @@ def test_math_in_sanitized_table(library):
         )
     ]
     list(parse(d, meta, e, p, [1]))
-    client = TestClient(create_app(store.root))
+    client = TestClient(create_app(store.root), base_url="http://localhost")
     dom = BeautifulSoup(client.get(f"/read/{meta.doc_id}/full").text, "html.parser")
     assert (
         dom.td.select_one(".notranslate[translate=no] math").text == "x+y"
@@ -500,7 +516,11 @@ def test_page_region_on_rotated_cropbox():
     from readweb.adapters.pdf.adapter import page_region
 
     source = FIXTURES / "rotated.pdf"
-    with pdf.PdfDocument(source) as pdfdoc, closing(pdfdoc[0]) as page:
+    with (
+        PDF_GATE.acquire(),
+        pdf.PdfDocument(source) as pdfdoc,
+        closing(pdfdoc[0]) as page,
+    ):
         vis = visible_bbox(page, (70, 90, 110, 120))
         back = page_region(page, vis)
     assert back == pytest.approx((70, 90, 110, 120), abs=0.2)
@@ -524,7 +544,7 @@ def test_equation_tag_aligned_and_fallback_crop_and_missing_info(library):
     assert sl.blocks[0].tag == "(1)" and sl.blocks[0].crop is None
     assert not list((e / "crops").glob("*.webp"))
 
-    client = TestClient(create_app(store.root))
+    client = TestClient(create_app(store.root), base_url="http://localhost")
     res = client.get(f"/read/{meta.doc_id}/full")
     assert res.status_code == 200
     dom = BeautifulSoup(res.text, "html.parser")
@@ -549,9 +569,7 @@ def test_score_formulas_normalization():
     from scripts.score_formulas import tokens
 
     # Trailing (x) must never be stripped as an equation number.
-    assert tokens(r"K\left( y\right) \leq K\left( x\right)") == tokens(
-        r"K(y)\leq K(x)"
-    )
+    assert tokens(r"K\left( y\right) \leq K\left( x\right)") == tokens(r"K(y)\leq K(x)")
     assert tokens(r"S_{\rm min}") == tokens(r"S_{\min}")
     assert tokens(r"d_{{\rm model}}") == tokens(r"d_{\text{model}}")
     assert tokens(r"B_{\ast}") == tokens(r"B_{*}")

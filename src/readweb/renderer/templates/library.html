@@ -1,1 +1,35 @@
-{% extends "base.html" %}{% block body %}<main class="listing"><h1>文档</h1><ul>{% for m in documents %}<li><a href="/read/{{ m.doc_id }}">{{ m.title }}</a><small>{{ m.page_count }} 页</small></li>{% else %}<li>运行 <code>readweb parse 文档.pdf</code> 导入第一份读物。</li>{% endfor %}</ul></main>{% endblock %}
+{% extends "base.html" %}
+{% block head %}<script type="module" src="/static/workbench.js"></script>{% endblock %}
+{% block body %}
+<main class="bookshelf">
+  <div class="shelf-heading"><h1>书架</h1><button id="open-settings" type="button">引擎设置</button></div>
+  <label id="upload-zone" class="upload-zone"><strong>导入 PDF</strong><span>拖放文件或点击选择</span><input id="pdf-file" type="file" accept="application/pdf,.pdf"></label>
+  <output id="upload-status" class="form-status" role="status"></output>
+  <ul class="book-grid">
+  {% for book in documents %}{% set m=book.meta %}
+  <li class="book">
+    <a class="cover" href="/read/{{ m.doc_id }}" aria-label="{{ m.title }}目录"><img src="/assets/{{ m.doc_id }}/pages/1" loading="lazy" width="94" height="119" alt=""></a>
+    <div class="book-detail"><h2><a href="/read/{{ m.doc_id }}">{{ m.title }}</a></h2>
+    <small>已解析 {{ book.ready }} / {{ m.page_count }} 页{% if book.state.progress %} · 读到第 {{ m.pages[book.state.progress.page-1].label or book.state.progress.page }} 页{% endif %}</small>
+    <progress value="{{ book.ready }}" max="{{ m.page_count }}" aria-label="解析进度"></progress>
+    <div class="book-actions"><a href="{{ book.resume }}">{{ '继续阅读' if book.state.progress else '开始阅读' }}</a><button type="button" class="delete-book" data-doc="{{ m.doc_id }}">删除</button></div></div>
+  </li>
+  {% endfor %}
+  </ul>
+</main>
+<dialog id="settings" class="form-dialog" aria-label="引擎设置">
+  <h2>OXR API</h2>
+  <form id="engine-settings">
+    <label><input type="checkbox" name="enabled"> 启用远程解析</label>
+    <label>服务地址 <input name="base_url" type="url" required></label>
+    <label>API 密钥 <input name="api_key" type="password" autocomplete="new-password"></label>
+    <label>并发数 <input name="max_concurrency" type="number" min="1" max="4" required></label>
+    <label><input name="allow_background_p2" type="checkbox"> 空闲时解析本章其余页面</label>
+    <p>远程引擎会接收待解析页的原图。书架现有 {{ documents|sum(attribute='meta.page_count') - documents|sum(attribute='ready') }} 页尚未解析。</p>
+    <label><input type="checkbox" name="acknowledge_privacy"> 我同意将所选页面发送到上述服务</label>
+    <div class="book-actions"><button>保存</button><button id="test-engine" type="button">测试连接</button></div>
+    <output id="settings-status" class="form-status" role="status"></output>
+  </form>
+  <form method="dialog"><button>关闭</button></form>
+</dialog>
+{% endblock %}

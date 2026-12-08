@@ -3,23 +3,28 @@ import unicodedata
 from collections import Counter
 from collections.abc import Callable
 from contextlib import closing
+from dataclasses import dataclass
 from difflib import SequenceMatcher
 from functools import partial
 from html import unescape
+from math import ceil, floor, pi
 from pathlib import Path
-from urllib.parse import urlsplit
+from statistics import median
 
 import nh3
 import pypdfium2 as pdf
 
-from readweb.adapters.pdf.adapter import PDF_LOCK, page_region
+from readweb.adapters.pdf.adapter import PDF_GATE, image, page_region, visible_bbox
+from readweb.adapters.pdf.links import LinkIndex
 from readweb.adapters.pdf.plugin_base import EngineInfo, PageResult
 from readweb.adapters.pdf.textlayer import TextLayerIndex, band_for, pattern
 from readweb.core import models as m
-from readweb.core.inline import split_math
+from readweb.core.inline import safe_href, split_math
 from readweb.core.models import RawLabel as L
 
-VERSION = "7"
+from .link_runs import bind_links
+
+VERSION = "8"
 RECALL = 0.97
 PRECISION = 0.95
 MIN_MISSING_WORDS = 8
@@ -99,32 +104,18 @@ TABLE_TAGS = {
 }
 
 
-def safe_href(value: str | None) -> str | None:
-    if not value or any(c.isspace() or ord(c) < 32 for c in value) or "\\" in value:
-        return None
-    if value.startswith("#"):
-        return value
-    try:
-        url = urlsplit(value)
-        if (url.scheme in {"https", "http"} and url.hostname) or (
-            url.scheme == "mailto" and url.path
-        ):
-            return value
-    except ValueError:
-        pass
-    return None
-
-
-def words(
+def word_tokens(
     text: str,
     compounds: set[str] | None = None,
     parsed: Counter[str] | None = None,
-) -> Counter[str]:
+) -> list[str]:
     # Strip PDF detached spacing accents (e.g. G´acs, Vit´anyi, na¨ıve) before NFKC inserts spaces.
     text = _DETACHED_ACCENT_RE.sub("", text).replace("\u0131", "i")
     text = unicodedata.normalize("NFKC", text)
     text = "".join(
-        c for c in unicodedata.normalize("NFKD", text) if unicodedata.category(c) != "Mn"
+        c
+        for c in unicodedata.normalize("NFKD", text)
+        if unicodedata.category(c) != "Mn"
     )
     text = text.casefold().replace("\u00ad", "")
 
@@ -143,7 +134,11 @@ def words(
     text = re.sub(r"([^\W\d_]+)\x02([^\W\d_]+)", resolve_discretionary, text)
     text = re.sub(r"(?<=\w)\x02(?=\w)", "", text)
     text = re.sub(r"(?<=\w)-\s*\n\s*(?=\w)", "", text)
-    return Counter(re.findall(r"[\u3400-\u9fff]|[^\W\d_\u3400-\u9fff]+|\d+", text))
+    return re.findall(r"[\u3400-\u9fff]|[^\W\d_\u3400-\u9fff]+|\d+", text)
+
+
+def words(text, compounds=None, parsed=None) -> Counter[str]:
+    return Counter(word_tokens(text, compounds, parsed))
 
 
 def plain(runs: list[m.InlineRun], math: bool = True) -> str:
@@ -175,13 +170,14 @@ def clean_runs(runs, index, trusted):
         r.model_copy(
             update={
                 "href": safe_href(r.href),
+                "pdf_target": None,
                 "text": fix_line_breaks(r.text, index, trusted),
             }
         )
         if isinstance(r, m.TextRun)
-        else r.model_copy(update={"target": safe_href(r.target)})
+        else r.model_copy(update={"target": safe_href(r.target), "pdf_target": None})
         if isinstance(r, m.RefRun)
-        else r
+        else r.model_copy(update={"href": safe_href(r.href), "pdf_target": None})
         for r in runs
     ]
 
@@ -201,6 +197,7 @@ def flagged(signals: m.PageSignals | None) -> bool:
     return bool(
         signals.suspect_dropped
         or low_recall
+        or (signals.max_missing_run or 0) >= 4
         or (signals.text_precision is not None and signals.text_precision < PRECISION)
     )
 
@@ -303,7 +300,9 @@ def all_entries(entries):
         yield from all_entries(entry.children)
 
 
-def signals(blocks, recall, precision, suspect, missing_words: int | None = None):
+def signals(
+    blocks, recall, precision, suspect, missing_words=None, max_missing_run=None
+):
     body = [b for b in blocks if is_body_block(b)]
     first = (
         plain(body[0].runs).lstrip()
@@ -324,7 +323,231 @@ def signals(blocks, recall, precision, suspect, missing_words: int | None = None
         text_precision=precision,
         suspect_dropped=suspect,
         missing_words=missing_words,
+        max_missing_run=max_missing_run,
     )
+
+
+@dataclass
+class PositionedWords:
+    box: m.BBox
+    tokens: list[str]
+
+    @property
+    def y(self):
+        return (self.box[1] + self.box[3]) / 2
+
+    @property
+    def height(self):
+        return self.box[3] - self.box[1]
+
+
+def contains_center(box, region):
+    x, y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+    return region[0] <= x <= region[2] and region[1] <= y <= region[3]
+
+
+def enclosing(boxes):
+    return (
+        min(b[0] for b in boxes),
+        min(b[1] for b in boxes),
+        max(b[2] for b in boxes),
+        max(b[3] for b in boxes),
+    )
+
+
+def positioned_words(page, layer, exempt_boxes):
+    fragments = []
+    glyphs, boxes = [], []
+    rotation = page.get_rotation() * pi / 180
+
+    def flush():
+        if boxes and (tokens := word_tokens("".join(glyphs))):
+            fragments.append(PositionedWords(enclosing(boxes), tokens))
+        glyphs.clear()
+        boxes.clear()
+
+    for i in range(layer.count_chars()):
+        codepoint = pdf.raw.FPDFText_GetUnicode(layer, i)
+        if not 0 < codepoint <= 0x10FFFF:
+            flush()
+            continue
+        glyph = chr(codepoint)
+        if glyph.isspace() or glyph == "\x02":
+            flush()
+            continue
+        try:
+            box = visible_bbox(page, layer.get_charbox(i))
+        except pdf.PdfiumError:
+            flush()
+            continue
+        if box[0] >= box[2] or box[1] >= box[3]:
+            if boxes and (unicodedata.category(glyph) == "Mn" or glyph == "\u00ad"):
+                glyphs.append(glyph)
+            continue
+        if any(contains_center(box, region) for region in exempt_boxes):
+            flush()
+            continue
+        if box[2] < 0.1 or box[0] > 0.9:
+            angle = pdf.raw.FPDFText_GetCharAngle(layer, i)
+            if abs((angle - rotation + pi / 2) % pi - pi / 2) > pi / 4:
+                flush()
+                continue
+        if boxes:
+            prev = boxes[-1]
+            height = max(prev[3] - prev[1], box[3] - box[1])
+            if (
+                abs(prev[1] + prev[3] - box[1] - box[3]) > height
+                or box[0] - prev[2] > 0.014
+            ):
+                flush()
+        glyphs.append(glyph)
+        boxes.append(box)
+    flush()
+    return fragments
+
+
+def physical_lines(fragments, aspect, gap_factor=1.5):
+    height = median(f.height for f in fragments)
+    rows = []
+    for fragment in sorted(fragments, key=lambda f: f.y):
+        if not rows or fragment.y - rows[-1][0].y > 0.55 * height:
+            rows.append([])
+        rows[-1].append(fragment)
+    lines = []
+    for row in rows:
+        cluster = []
+        right = 0.0
+        for fragment in sorted(row, key=lambda f: f.box[0]):
+            gap = min(0.015, gap_factor * height * aspect)
+            if cluster and fragment.box[0] - right > gap:
+                lines.append(
+                    PositionedWords(
+                        enclosing([f.box for f in cluster]),
+                        [t for f in cluster for t in f.tokens],
+                    )
+                )
+                cluster = []
+            right = max(right, fragment.box[2])
+            cluster.append(fragment)
+        if cluster:
+            lines.append(
+                PositionedWords(
+                    enclosing([f.box for f in cluster]),
+                    [t for f in cluster for t in f.tokens],
+                )
+            )
+    # Tight ink boxes omit the font's ascender and descender space.
+    line_height = 1.25 * median(line.height for line in lines)
+    return sorted(lines, key=lambda line: line.y), line_height
+
+
+def same_column_streams(lines, height, aspect):
+    successor, incoming = {}, set()
+    for i, line in enumerate(lines):
+        a = line.box
+        candidates = []
+        for j in range(i + 1, len(lines)):
+            other = lines[j]
+            delta = other.y - line.y
+            if delta > 2 * height:
+                break
+            if delta < 0.5 * height or j in incoming:
+                continue
+            b = other.box
+            overlap = min(a[2], b[2]) - max(a[0], b[0])
+            aligned = abs(a[0] - b[0]) <= max(0.012, height * aspect)
+            if aligned or overlap >= 0.50 * min(a[2] - a[0], b[2] - b[0]):
+                if overlap > 0:
+                    candidates.append((not aligned, delta, abs(a[0] - b[0]), j))
+        if candidates:
+            j = min(candidates)[-1]
+            successor[i] = j
+            incoming.add(j)
+    for i in range(len(lines)):
+        if i in incoming:
+            continue
+        stream = list(lines[i].tokens)
+        while i in successor:
+            i = successor[i]
+            stream.extend(lines[i].tokens)
+        yield stream
+
+
+def longest_missing(stream, remaining):
+    seen = Counter()
+    longest = start = alpha = 0
+    for end, token in enumerate(stream):
+        seen[token] += 1
+        alpha += token.isalpha() and len(token) >= 3
+        while seen[token] > remaining[token]:
+            dropped = stream[start]
+            seen[dropped] -= 1
+            alpha -= dropped.isalpha() and len(dropped) >= 3
+            start += 1
+        if alpha >= 2:
+            longest = max(longest, end - start + 1)
+    return longest
+
+
+def missing_run(fragments, remaining, aspect, table_boxes=()):
+    if remaining.total() < 4 or not fragments:
+        return 0
+    tables = [[] for _ in table_boxes]
+    prose = []
+    for fragment in fragments:
+        cells = next(
+            (
+                cells
+                for box, cells in zip(table_boxes, tables, strict=True)
+                if contains_center(fragment.box, box)
+            ),
+            None,
+        )
+        (prose if cells is None else cells).append(fragment)
+    longest = 0
+    if prose:
+        lines, height = physical_lines(prose, aspect)
+        longest = max(
+            longest_missing(s, remaining)
+            for s in same_column_streams(lines, height, aspect)
+        )
+    # A semantic table is checked within a cell-like span. Adjacent data columns
+    # and successive rows are not consecutive prose.
+    for cells in tables:
+        if cells:
+            lines, _ = physical_lines(cells, aspect, gap_factor=0.36)
+            longest = max(
+                longest, *(longest_missing(line.tokens, remaining) for line in lines)
+            )
+    return longest
+
+
+def suppress_clipped_fragments(fragments, remaining, raw_boxes, source, page_num):
+    """PDFium may report glyphs that a form's clipping path hides on the page."""
+    unboxed = [
+        i
+        for i, fragment in enumerate(fragments)
+        if any(remaining[t] for t in fragment.tokens)
+        and not any(contains_center(fragment.box, b) for b in raw_boxes)
+    ]
+    if not unboxed:
+        return fragments
+    hidden = set()
+    with image(source, page_num, scale=1, interactive=False).convert("L") as pixels:
+        for i in unboxed:
+            x0, y0, x1, y1 = fragments[i].box
+            with pixels.crop(
+                (
+                    floor(x0 * pixels.width),
+                    floor(y0 * pixels.height),
+                    ceil(x1 * pixels.width),
+                    ceil(y1 * pixels.height),
+                )
+            ) as box:
+                low, high = box.getextrema()
+                if high - low < 16:
+                    hidden.add(i)
+    return [f for i, f in enumerate(fragments) if i not in hidden]
 
 
 def normalize(
@@ -334,6 +557,7 @@ def normalize(
     index: TextLayerIndex,
     source: Path,
     crop: Callable[[str, m.BBox], str],
+    links: LinkIndex | None = None,
 ) -> m.Slice:
     page_num = raw.page_num
     out = m.Slice(
@@ -343,6 +567,7 @@ def normalize(
         engine_version=raw.provenance.get("engine_version", info.version),
         config_hash=info.config_hash,
         status=raw.status,
+        error_kind=raw.error_kind,
     )
     if raw.status == "failed":
         return out
@@ -353,8 +578,10 @@ def normalize(
     entries = list(all_entries(meta.toc))
     inline_regions = []
     groups = []
-    for i, b in enumerate(raw.blocks):
-        runs = clean_runs(b.runs, index, trusted)
+    run_lists = [clean_runs(b.runs, index, trusted) for b in raw.blocks]
+    if links:
+        bind_links(raw, run_lists, links.pages.get(page_num, []))
+    for i, (b, runs) in enumerate(zip(raw.blocks, run_lists, strict=True)):
         txt = plain(runs)
         band = band_for(b.bbox)
         has_letters = bool(re.search(r"[^\W\d_]", txt))
@@ -492,7 +719,9 @@ def normalize(
                 else "text",
                 **attrs,
             )
-        if isinstance(block, (m.EquationBlock, m.FigureBlock)):
+        if isinstance(block, (m.EquationBlock, m.FigureBlock, m.FallbackBlock)) or (
+            isinstance(block, m.TableBlock) and block.table_html is None and block.crop
+        ):
             ignored.append(b.bbox)
         elif not isinstance(block, m.FallbackBlock):
             content = runs
@@ -539,11 +768,11 @@ def normalize(
                 target.caption.extend(caption.runs)
         i = end
     recall = precision = None
-    missing_words = None
+    missing_words = max_missing_run = None
     if trusted:
         with (
-            PDF_LOCK,
-            pdf.PdfDocument(source) as doc,
+            PDF_GATE.acquire(interactive=False),
+            closing(pdf.PdfDocument(source)) as doc,
             closing(doc[page_num - 1]) as page,
             closing(page.get_textpage()) as layer,
         ):
@@ -561,9 +790,29 @@ def normalize(
                     parsed,
                 )
                 ref -= (region - prose) & symbols & (ref - parsed)
+            remaining = ref - parsed
+            fragments = (
+                positioned_words(page, layer, ignored) if remaining.total() >= 4 else []
+            )
+        page_info = meta.pages[page_num - 1]
+        aspect = page_info.height_pt / page_info.width_pt
+        tables = [
+            b.bbox
+            for b in out.blocks
+            if isinstance(b, m.TableBlock) and b.table_html and b.bbox
+        ]
+        max_missing_run = missing_run(fragments, remaining, aspect, tables)
+        if max_missing_run >= 4:
+            visible = suppress_clipped_fragments(
+                fragments, remaining, [b.bbox for b in raw.blocks], source, page_num
+            )
+            if len(visible) != len(fragments):
+                max_missing_run = missing_run(visible, remaining, aspect, tables)
         hits = (ref & parsed).total()
         missing_words = ref.total() - hits
         recall = hits / ref.total() if ref else 1.0
         precision = hits / parsed.total() if parsed else float(not ref)
-    out.signals = signals(out.blocks, recall, precision, suspect, missing_words)
+    out.signals = signals(
+        out.blocks, recall, precision, suspect, missing_words, max_missing_run
+    )
     return out

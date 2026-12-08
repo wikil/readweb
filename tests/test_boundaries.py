@@ -6,8 +6,8 @@ from readweb.core.chapters import chapters
 from readweb.pipeline.normalize import signals
 from readweb.renderer.flow import (
     Paragraph,
-    Placeholder,
-    assemble,
+    SegmentSlot,
+    assemble_slots,
     chapter_blocks,
     join_runs,
 )
@@ -51,13 +51,25 @@ def build_flow(library, pages, states=None):
     chapter = meta.chapters[0]
     states = states or ["ok"] * max(pages)
     chapter.end_page = len(states)
-    return assemble(
+    return assemble_slots(
         meta,
         chapter,
         pages,
         TextLayerIndex(states=states, compounds=set(), repeated=set()),
-        False,
+        {},
+        {},
     )
+
+
+def held_paragraphs(items):
+    return [
+        b
+        for item in items
+        if isinstance(item, SegmentSlot)
+        for part in item.parts
+        for b in part.boxes
+        if isinstance(b, m.ParagraphBlock)
+    ]
 
 
 @pytest.mark.parametrize("hard", ["equation", "list", "code"])
@@ -99,9 +111,7 @@ def test_symmetric_release(library, side, neighbor):
     items = build_flow(library, pages, states)
     active = [i for i in items if isinstance(i, Paragraph) and a in i.parts]
     if neighbor == "pending":
-        assert not active and [i.held for i in items if isinstance(i, Placeholder)] == [
-            [a]
-        ]
+        assert not active and held_paragraphs(items) == [a]
     else:
         assert len(active) == 1
 
@@ -111,7 +121,7 @@ def test_chain(library):
     pages = {b.page: sl(b.page, b) for b in pars}
     items = build_flow(library, pages, ["ok"] * 7)
     assert not any(isinstance(i, Paragraph) for i in items)
-    assert next(i for i in items if isinstance(i, Placeholder)).held == pars
+    assert held_paragraphs(items) == pars
     items = build_flow(library, pages)
     assert len([i for i in items if isinstance(i, Paragraph)]) == 1
 
@@ -161,7 +171,7 @@ def test_chapters(library):
     assert chapter_blocks(meta, units[2], 20, [a, h, b]) == [h, b]
     assert chapter_blocks(meta, units[1], 20, [a, b]) == []
     assert chapter_blocks(meta, units[2], 20, [a, b]) == [a, b]
-    items = assemble(meta, units[2], {20: sl(20, a, h, b)}, None, True)
+    items = assemble_slots(meta, units[2], {20: sl(20, a, h, b)}, None, {}, {20: True})
     assert h in items
     # Fuzzy shared-page heading match (e.g. TOC "The Basics" vs printed "Chapter 2: The Basics")
     units[2] = units[2].model_copy(update={"start_heading": "The Basics"})
@@ -169,7 +179,9 @@ def test_chapters(library):
     assert chapter_blocks(meta, units[2], 20, [a, h_fuzzy, b]) == [h_fuzzy, b]
     # Paragraph after chapter heading on shared page is released immediately (not held for prev page).
     b_closed = para(20, "and begin.")
-    items_fuzzy = assemble(meta, units[2], {20: sl(20, a, h_fuzzy, b_closed)}, None, True)
+    items_fuzzy = assemble_slots(
+        meta, units[2], {20: sl(20, a, h_fuzzy, b_closed)}, None, {}, {20: True}
+    )
     assert any(isinstance(i, Paragraph) and b_closed in i.parts for i in items_fuzzy)
     # Oversized chapter whose first child starts on the same page keeps parent chapter for title/intro.
     same_page_toc = [
@@ -214,7 +226,7 @@ def test_bridge_across_float_only_page(library):
     # Pending hold must also work across a float-only page.
     held_items = build_flow(library, {1: sl(1, a), 2: sl(2, fig)}, ["ok", "ok", "ok"])
     assert not any(isinstance(i, Paragraph) for i in held_items)
-    assert [i.held for i in held_items if isinstance(i, Placeholder)] == [[a]]
+    assert held_paragraphs(held_items) == [a]
 
 
 def test_colon_footnote_and_isolated_caption(library):

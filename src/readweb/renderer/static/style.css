@@ -200,9 +200,65 @@ th {
 .slice-placeholder {
   margin: 1rem 0;
 }
+.slice-placeholder::before {
+  content: attr(data-state-label);
+  display: block;
+  margin-bottom: 0.5rem;
+}
+article, .slice-placeholder { overflow-anchor: none; }
+
+.bookshelf { width: min(100% - 2rem, 64rem); margin: 3rem auto; }
+.shelf-heading, .book-actions, .reader-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  flex-wrap: wrap;
+}
+.shelf-heading { justify-content: space-between; }
+.upload-zone {
+  display: grid;
+  justify-items: center;
+  gap: 0.35rem;
+  padding: 2rem;
+  border: 1px dashed var(--accent);
+  border-radius: 0.65rem;
+  background: var(--surface);
+  cursor: pointer;
+  position: relative;
+}
+.upload-zone.dragging, .upload-zone:focus-within { outline: 2px solid var(--accent); }
+.upload-zone input { position: absolute; inset: 0; opacity: 0; width: 100%; cursor: pointer; }
+.book-grid {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 23rem), 1fr));
+  gap: 1rem;
+}
+.book { display: flex; gap: 1rem; padding: 1rem; border: 1px solid var(--line); border-radius: 0.65rem; }
+.book .cover { width: 5.875rem; flex: none; }
+.book .cover img { display: block; border: 1px solid var(--line); border-radius: 0.2rem; }
+.book h2 { font-size: 1rem; margin: 0 0 0.3rem; overflow-wrap: anywhere; }
+.book progress { display: block; width: 100%; margin: 0.5rem 0; accent-color: var(--accent); }
+.book-actions button { font: inherit; }
+.form-dialog { width: min(100% - 2rem, 32rem); }
+.form-dialog:not([open]) { display: none; }
+.form-dialog form { display: grid; gap: 0.75rem; position: static; }
+.form-dialog form + form { margin-top: 0.75rem; }
+.form-dialog label { display: grid; gap: 0.25rem; }
+.form-dialog label:has(input[type="checkbox"]) { display: flex; gap: 0.5rem; }
+.form-dialog input:not([type="checkbox"]), .form-dialog select { width: 100%; }
+.form-status { display: block; margin-top: 0.5rem; }
+.reader-controls, .reader-notice {
+  width: min(100% - 2rem, 66ch);
+  margin: 0.5rem auto;
+  font: 0.9rem var(--sans);
+}
+.reader-notice { background: var(--surface); padding: 0.5rem 0.75rem; }
+.reader-notice button { margin-left: 0.65rem; }
 .slice-placeholder > img {
   display: block;
-  width: 100%;
+  margin-inline: auto;
 }
 dialog {
   color: var(--ink);

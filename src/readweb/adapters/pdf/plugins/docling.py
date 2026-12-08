@@ -14,7 +14,13 @@ from readweb.core.inline import split_math
 from readweb.core.models import MathRun, TextRun
 from readweb.core.models import RawLabel as L
 
-from ..plugin_base import BasePdfParser, EngineInfo, PageResult, RawBlock
+from ..plugin_base import (
+    BasePdfParser,
+    EngineInfo,
+    EngineUnavailable,
+    PageResult,
+    RawBlock,
+)
 
 MLX = platform.system() == "Darwin" and platform.machine() == "arm64"
 MODEL = "ibm-granite/granite-docling-258M" + ("-mlx" if MLX else "")
@@ -143,9 +149,13 @@ def recognize(engine, path, n):
     import pypdfium2 as pdf
     from docling.datamodel.base_models import DocumentStream
 
-    from ..adapter import image
+    from ..adapter import PDF_GATE, image
 
-    with pdf.PdfDocument(path) as doc, closing(doc[n - 1]) as page:
+    with (
+        PDF_GATE.acquire(),
+        closing(pdf.PdfDocument(path)) as doc,
+        closing(doc[n - 1]) as page,
+    ):
         rasterize = (
             page.get_rotation() != 0
             or page.get_cropbox() != page.get_mediabox()
@@ -206,7 +216,7 @@ class DoclingParser(BasePdfParser):
         try:
             version("docling")
         except PackageNotFoundError as exc:
-            raise ValueError(
+            raise EngineUnavailable(
                 "请使用 uv run --extra local readweb parse 安装本地引擎"
             ) from exc
         ctx = get_context("spawn")
@@ -230,6 +240,7 @@ class DoclingParser(BasePdfParser):
     def parse_page(self, pdf_path: Path, page_num: int) -> PageResult:
         now = datetime.now(UTC)
         t = monotonic()
+        error_kind = None
         try:
             if self.process is None:
                 self.load()
@@ -237,9 +248,12 @@ class DoclingParser(BasePdfParser):
             if not self.pipe.poll(180):
                 raise TimeoutError("Docling exceeded 180 seconds")
             blocks, error = self.pipe.recv()
+            if error:
+                error_kind = "fatal"
         except (TimeoutError, EOFError, BrokenPipeError, OSError) as exc:
             self.close()
             blocks, error = [], f"{type(exc).__name__}: {exc}"
+            error_kind = "transient"
         provenance = {"engine_version": self.info.version}
         if self.info.name == "docling-vlm":
             provenance.update(model=MODEL, revision=REVISION)
@@ -248,6 +262,7 @@ class DoclingParser(BasePdfParser):
             status="failed" if error else "ok",
             blocks=blocks,
             error=error,
+            error_kind=error_kind,
             elapsed_ms=int((monotonic() - t) * 1000),
             requested_at=now,
             provenance=provenance,

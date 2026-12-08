@@ -1,1 +1,5 @@
-{% extends "base.html" %}{% block title %}{{ meta.title }} · 目录{% endblock %}{% block body %}<main class="listing"><h1>{{ meta.title }}</h1><h2>目录</h2><ul>{% for c in meta.chapters %}<li><a href="/read/{{ meta.doc_id }}/{{ c.slug }}">{{ c.title }}</a><small>{{ c.start_page }}–{{ c.end_page }} 页</small></li>{% endfor %}</ul></main>{% endblock %}
+{% extends "base.html" %}{% block title %}{{ meta.title }} · 目录{% endblock %}
+{% block body %}<main class="listing">
+<h1>{{ meta.title }}</h1><p><a href="{{ resume }}">继续阅读</a></p>
+<h2>目录</h2><ul>{% for c in meta.chapters %}<li><a href="/read/{{ meta.doc_id }}/{{ c.slug }}">{{ c.title }}</a><small>第 {{ ranges[c.slug][0] }}–{{ ranges[c.slug][1] }} 页 · 已解析 {{ counts[c.slug] }} / {{ c.end_page-c.start_page+1 }}</small></li>{% endfor %}</ul>
+</main>{% endblock %}

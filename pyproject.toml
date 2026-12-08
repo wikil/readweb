@@ -8,12 +8,14 @@ dependencies = [
     "pillow",
     "pydantic>=2.10",
     "fastapi>=0.115",
+    "httpx",
     "uvicorn",
     "jinja2",
     "nh3",
     "latex2mathml",
     "filelock",
     "langdetect>=1.0.9",
+    "platformdirs",
 ]
 
 [project.optional-dependencies]
@@ -24,7 +26,7 @@ remote = ["httpx"]
 readweb = "readweb.app.cli:main"
 
 [dependency-groups]
-dev = ["pytest", "httpx", "beautifulsoup4", "ruff", "pyright", "pypdf"]
+dev = ["pytest", "httpx", "beautifulsoup4", "ruff", "pyright", "pypdf", "html5lib"]
 
 [build-system]
 requires = ["hatchling"]
@@ -38,7 +40,7 @@ select = ["E4", "E7", "E9", "F", "I", "B"]
 
 [tool.pyright]
 pythonVersion = "3.12"
-include = ["src/readweb/core", "src/readweb/adapters/pdf/plugin_base.py"]
+include = ["src/readweb/core", "src/readweb/adapters/pdf/plugin_base.py", "src/readweb/pipeline/scheduler.py"]
 typeCheckingMode = "strict"
 venvPath = "."
 venv = ".venv"

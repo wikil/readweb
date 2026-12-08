@@ -1,7 +1,9 @@
-from contextlib import closing
+from contextlib import closing, contextmanager
+from io import BytesIO
 from math import ceil, floor
 from pathlib import Path
-from threading import RLock
+from threading import Condition
+from time import monotonic
 
 import pypdfium2 as pdf
 from PIL import Image
@@ -10,12 +12,88 @@ from readweb.core.chapters import chapters
 from readweb.core.models import BBox, DocumentMeta, PageInfo, TocEntry
 from readweb.core.store import atomic_target
 
-# PDFium is not thread-safe, even across distinct documents.
-PDF_LOCK = RLock()
+
+class InteractivePdfGate:
+    """Serialize PDFium calls and give queued foreground work first access."""
+
+    def __init__(self):
+        self._condition = Condition()
+        self._busy = False
+        self._interactive_waiters = 0
+
+    @contextmanager
+    def acquire(self, *, interactive: bool = True):
+        with self._condition:
+            if interactive:
+                self._interactive_waiters += 1
+            try:
+                self._condition.wait_for(
+                    lambda: (
+                        not self._busy
+                        and (interactive or not self._interactive_waiters)
+                    )
+                )
+                self._busy = True
+            finally:
+                if interactive:
+                    self._interactive_waiters -= 1
+        try:
+            yield
+        finally:
+            with self._condition:
+                self._busy = False
+                self._condition.notify_all()
+
+    def should_yield(self, deadline: float) -> bool:
+        with self._condition:
+            return self._interactive_waiters > 0 or monotonic() >= deadline
 
 
-def probe(path: Path, digest: str, title: str) -> DocumentMeta:
-    with PDF_LOCK, pdf.PdfDocument(path) as doc:
+PDF_GATE = InteractivePdfGate()
+
+
+class ScanCancelled(Exception):
+    pass
+
+
+def check_scan(should_stop):
+    if should_stop and should_stop():
+        raise ScanCancelled
+
+
+def background_pages(path: Path, visit, should_stop=None, *, indices=None):
+    """Run a page visitor while its document and page are valid inside the gate."""
+    start = 0
+    while True:
+        check_scan(should_stop)
+        with PDF_GATE.acquire(interactive=False):
+            deadline = monotonic() + 0.015
+            with closing(pdf.PdfDocument(path)) as doc:
+                total = len(doc) if indices is None else len(indices)
+                while start < total:
+                    check_scan(should_stop)
+                    if (
+                        visit(doc, start if indices is None else indices[start])
+                        is False
+                    ):
+                        return
+                    start += 1
+                    if PDF_GATE.should_yield(deadline):
+                        break
+                if start == total:
+                    return
+
+
+class PageLimitExceeded(ValueError):
+    pass
+
+
+def probe(
+    path: Path, digest: str, title: str, max_pages: int | None = None
+) -> DocumentMeta:
+    with PDF_GATE.acquire(), closing(pdf.PdfDocument(path)) as doc:
+        if max_pages is not None and len(doc) > max_pages:
+            raise PageLimitExceeded("PDF page limit exceeded")
         pages = []
         for i in range(len(doc)):
             w, h = doc.get_page_size(i)
@@ -53,8 +131,14 @@ def probe(path: Path, digest: str, title: str) -> DocumentMeta:
         )
 
 
-def image(path: Path, page_num: int, scale: float = 2) -> Image.Image:
-    with PDF_LOCK, pdf.PdfDocument(path) as doc, closing(doc[page_num - 1]) as page:
+def image(
+    path: Path, page_num: int, scale: float = 2, *, interactive: bool = True
+) -> Image.Image:
+    with (
+        PDF_GATE.acquire(interactive=interactive),
+        closing(pdf.PdfDocument(path)) as doc,
+        closing(doc[page_num - 1]) as page,
+    ):
         # Limit very large poster pages while retaining their aspect ratio.
         with closing(
             page.render(scale=min(scale, 4000 / max(page.get_size())))
@@ -62,20 +146,35 @@ def image(path: Path, page_num: int, scale: float = 2) -> Image.Image:
             return bitmap.to_pil().convert("RGB")
 
 
-def page_image(directory: Path, page_num: int) -> Path:
+def page_image(directory: Path, page_num: int, commit=None) -> Path:
     path = directory / "pages" / f"p{page_num:04}.webp"
     if not path.exists():
-        with atomic_target(path) as temp:
-            image(directory / "source.pdf", page_num).save(temp, "WEBP", quality=90)
+        with (
+            image(directory / "source.pdf", page_num) as original,
+            BytesIO() as encoded,
+        ):
+            original.save(encoded, "WEBP", quality=90)
+
+            def save():
+                with atomic_target(path) as temp:
+                    temp.write_bytes(encoded.getbuffer())
+
+            (commit or (lambda do: do()))(save)
     return path
 
 
 def crop_page(
-    directory: Path, engine_dir: Path, page_num: int, block_id: str, box: BBox
+    directory: Path,
+    engine_dir: Path,
+    page_num: int,
+    block_id: str,
+    box: BBox,
+    revision: str | None = None,
+    commit=None,
 ) -> str:
-    name = f"{block_id}.webp"
+    name = f"{block_id}-{revision}.webp" if revision else f"{block_id}.webp"
     target = engine_dir / "crops" / name
-    with Image.open(page_image(directory, page_num)) as img:
+    with Image.open(page_image(directory, page_num, commit)) as img:
         x0, y0, x1, y1 = box
         crop = img.crop(
             (
@@ -85,8 +184,14 @@ def crop_page(
                 ceil(y1 * img.height),
             )
         )
-        with atomic_target(target) as temp:
-            crop.save(temp, "WEBP", quality=92)
+        with crop, BytesIO() as encoded:
+            crop.save(encoded, "WEBP", quality=92)
+
+            def save():
+                with atomic_target(target) as temp:
+                    temp.write_bytes(encoded.getbuffer())
+
+            (commit or (lambda do: do()))(save)
     return name
 
 
