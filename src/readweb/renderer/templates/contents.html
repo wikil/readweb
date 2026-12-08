@@ -1,0 +1,1 @@
+{% extends "base.html" %}{% block title %}{{ meta.title }} · 目录{% endblock %}{% block body %}<main class="listing"><h1>{{ meta.title }}</h1><h2>目录</h2><ul>{% for c in meta.chapters %}<li><a href="/read/{{ meta.doc_id }}/{{ c.slug }}">{{ c.title }}</a><small>{{ c.start_page }}–{{ c.end_page }} 页</small></li>{% endfor %}</ul></main>{% endblock %}

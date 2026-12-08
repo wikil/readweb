@@ -1,0 +1,273 @@
+:root {
+  color-scheme: light dark;
+  --canvas: #faf8f5;
+  --surface: #f2efe9;
+  --ink: #1c1b18;
+  --secondary: #65625b;
+  --faint: #948e83;
+  --line: #e6e1d8;
+  --accent: #9a4a17;
+  --serif: Charter, "Source Serif 4", Georgia, "Songti SC", serif;
+  --sans: -apple-system, BlinkMacSystemFont, Inter, "PingFang SC", sans-serif;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: var(--canvas);
+  color: var(--ink);
+  font: 1rem/1.55 var(--sans);
+}
+a,
+button {
+  color: var(--accent);
+}
+a {
+  text-underline-offset: 0.18em;
+}
+a:focus-visible,
+button:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+header {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 1rem clamp(1rem, 4vw, 4rem);
+  border-bottom: 1px solid var(--line);
+  color: var(--secondary);
+}
+header a {
+  color: inherit;
+  text-decoration: none;
+}
+header a:first-child {
+  font: 700 1.35rem var(--serif);
+  color: var(--ink);
+}
+.listing,
+.contents,
+article {
+  width: min(calc(100% - 3rem), 66ch);
+  margin: auto;
+}
+.listing,
+.contents {
+  padding: 2rem 0;
+}
+.listing ul,
+.contents ul {
+  list-style: none;
+  padding: 0;
+}
+.listing li {
+  padding: 1rem 0;
+  display: flex;
+  justify-content: space-between;
+  gap: 2rem;
+  border-bottom: 1px solid var(--line);
+}
+small,
+figcaption,
+aside {
+  color: var(--secondary);
+}
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  font-family: var(--serif);
+  line-height: 1.22;
+  scroll-margin-top: 1em;
+}
+h1 {
+  font-size: 2.3em;
+}
+.contents {
+  font-size: 0.95rem;
+}
+.contents summary,
+button {
+  cursor: pointer;
+}
+.contents li {
+  margin: 0.4em 0;
+}
+.contents [aria-current] {
+  font-weight: bold;
+}
+article {
+  font: 1.125rem/1.72 var(--serif);
+  padding-bottom: 6rem;
+  overflow-wrap: break-word;
+}
+article p {
+  margin: 0 0 1.1em;
+}
+figure {
+  margin: 1.5em 0;
+  overflow: auto;
+}
+img {
+  max-width: 100%;
+  height: auto;
+}
+figure img {
+  display: block;
+  margin: auto;
+}
+figcaption {
+  font-size: 0.9em;
+  margin-top: 0.55em;
+}
+pre,
+.slice-placeholder {
+  background: var(--surface);
+  padding: 1rem;
+  border-radius: 0.35rem;
+}
+pre,
+table,
+.equation {
+  overflow: auto;
+}
+code,
+pre {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+}
+table {
+  border-collapse: collapse;
+}
+td,
+th {
+  border: 1px solid var(--line);
+  padding: 0.35em 0.6em;
+}
+.page-marker {
+  color: var(--faint);
+  text-decoration: none;
+  font: 0.67em var(--sans);
+  vertical-align: super;
+}
+.page-marker::before {
+  content: attr(data-label);
+  padding: 0 0.22em;
+}
+.page-marker:hover,
+.page-marker:focus-visible {
+  color: var(--ink);
+}
+.notice,
+[data-flag] {
+  border-inline-start: 2px solid var(--accent);
+  padding-inline-start: 0.7rem;
+}
+.notice {
+  font: 0.88rem var(--sans);
+  margin: 0.75rem 0;
+}
+.notice button,
+.equation button {
+  border: 0;
+  background: transparent;
+}
+.equation {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+.equation .eq-body {
+  flex: 1 1 auto;
+  overflow-x: auto;
+}
+.equation .eq-tag {
+  margin-inline-start: auto;
+  color: var(--secondary);
+  font-size: 0.92em;
+  white-space: nowrap;
+}
+.equation button::before {
+  content: "核对原式";
+}
+.math-error {
+  color: var(--accent);
+}
+.slice-placeholder {
+  margin: 1rem 0;
+}
+.slice-placeholder > img {
+  display: block;
+  width: 100%;
+}
+dialog {
+  color: var(--ink);
+  background: var(--surface);
+  width: min(90vw, 56rem);
+  max-height: 90vh;
+  border: 1px solid var(--line);
+  padding: 0.75rem;
+}
+dialog::backdrop {
+  background: #0009;
+}
+dialog form {
+  text-align: right;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+dialog button {
+  padding: 0.4em 1em;
+}
+.original {
+  position: relative;
+}
+.original img {
+  width: 100%;
+  display: block;
+}
+.original span {
+  position: absolute;
+  border: 2px solid var(--accent);
+  background: #dc96342b;
+  pointer-events: none;
+}
+@media (max-width: 640px) {
+  article {
+    font-size: 1.03125rem;
+  }
+  .listing li {
+    display: block;
+  }
+  .listing small {
+    display: block;
+  }
+  .listing,
+  .contents,
+  article {
+    width: calc(100% - 2.25rem);
+  }
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --canvas: #161618;
+    --surface: #1f1f23;
+    --ink: #e4e4e7;
+    --secondary: #9e9ea8;
+    --faint: #6e6e7a;
+    --line: #2c2c32;
+    --accent: #e08a4b;
+  }
+  [data-crop-kind="graphic"] {
+    background: #eae8e3;
+    border-radius: 3px;
+  }
+  [data-crop-kind="text"] {
+    filter: invert(1) hue-rotate(180deg) brightness(0.85);
+  }
+}

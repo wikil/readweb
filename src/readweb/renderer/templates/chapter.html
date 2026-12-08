@@ -1,0 +1,5 @@
+{% extends "base.html" %}{% block language %}{{ language }}{% endblock %}{% block title %}{{ chapter.title }} · {{ meta.title }}{% endblock %}
+{% block head %}<meta name="dc.identifier" content="urn:x-readweb:sha256:{{meta.sha256}}/{{chapter.slug}}"><meta name="dc.relation.ispartof" content="urn:x-readweb:sha256:{{meta.sha256}}"><script defer src="/static/reader.js"></script>{% endblock %}
+{% block body %}<main><nav class="contents" lang="zh-CN" translate="no"><details><summary>目录</summary><ul>{% for c in meta.chapters %}<li><a href="/read/{{ meta.doc_id }}/{{ c.slug }}"{% if c==chapter %} aria-current="page"{% endif %}>{{ c.title }}</a></li>{% endfor %}{% for title,anchor in navigation %}<li><a href="#{{ anchor }}">{{ title }}</a></li>{% endfor %}</ul></details></nav>
+<article>{% for item in items %}{{ item }}{% endfor %}</article></main>
+<dialog lang="zh-CN" translate="no" aria-label="原页对照"><form method="dialog"><button>关闭</button></form><div class="original"><img alt="原页"><span hidden></span></div></dialog>{% endblock %}

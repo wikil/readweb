@@ -1,0 +1,3 @@
+<!doctype html><html{% set _lang %}{% block language %}zh-CN{% endblock %}{% endset %}{% if _lang %} lang="{{ _lang }}"{% endif %}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}文档 · ReadWeb{% endblock %}</title><link rel="stylesheet" href="/static/style.css">{% block head %}{% endblock %}</head>
+<body><header lang="zh-CN" translate="no"><a href="/">ReadWeb</a>{% if meta %}<span>/</span><a href="/read/{{meta.doc_id}}">{{ meta.title }}</a>{% endif %}</header>{% block body %}{% endblock %}</body></html>

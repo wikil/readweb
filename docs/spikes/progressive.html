@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><title>Progressive reading experiment</title>
+  <meta name="dc.identifier" content="urn:x-readweb:sha256:sample/first" />
+  <meta name="dc.relation.ispartof" content="urn:x-readweb:sha256:sample" />
+  <main><article></article></main>
+  <template
+    ><p>
+      The sum
+      <span class="math-inline notranslate" translate="no" data-latex="x+y"
+        ><math><mi>x</mi><mo>+</mo><mi>y</mi></math></span
+      >
+      continues<a
+        translate="no"
+        class="page-marker notranslate"
+        data-label="2"
+      ></a>
+      across pages.
+    </p></template
+  >
+  <script>
+    const article = document.querySelector("article");
+    const source = document.querySelector("template");
+    const mode = new URLSearchParams(location.search).get("mode");
+    const observations = [];
+    new MutationObserver(() => observations.push(article.textContent)).observe(
+      article,
+      { subtree: true, childList: true },
+    );
+    async function insert(later = false) {
+      const fragment = source.content.cloneNode(true);
+      if (later) fragment.querySelector("p").prepend("Later insertion. ");
+      const span = fragment.querySelector(".math-inline");
+      if (mode === "katex" || mode === "late") {
+        const script = document.createElement("script");
+        script.src = "./katex.js";
+        await new Promise((resolve, reject) => {
+          script.onload = resolve;
+          script.onerror = reject;
+          document.head.append(script);
+        });
+        if (mode === "late") {
+          span.textContent = "$x+y$";
+          article.append(fragment);
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        katex.render("x+y", span, { trust: false, throwOnError: false });
+      }
+      article.append(fragment);
+    }
+    if (new URLSearchParams(location.search).get("chapter") === "second") {
+      document.querySelector('meta[name="dc.identifier"]').content = "urn:x-readweb:sha256:sample/second";
+    }
+    setTimeout(insert, 200);
+    setTimeout(() => insert(true), 5000);
+  </script>
+</html>

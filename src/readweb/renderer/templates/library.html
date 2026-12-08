@@ -1,0 +1,1 @@
+{% extends "base.html" %}{% block body %}<main class="listing"><h1>文档</h1><ul>{% for m in documents %}<li><a href="/read/{{ m.doc_id }}">{{ m.title }}</a><small>{{ m.page_count }} 页</small></li>{% else %}<li>运行 <code>readweb parse 文档.pdf</code> 导入第一份读物。</li>{% endfor %}</ul></main>{% endblock %}

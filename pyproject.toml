@@ -1,0 +1,47 @@
+[project]
+name = "readweb"
+version = "0.1.0"
+description = "A local, chapter-oriented PDF reader"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "pypdfium2>=5",
+    "pillow",
+    "pydantic>=2.10",
+    "fastapi>=0.115",
+    "uvicorn",
+    "jinja2",
+    "nh3",
+    "latex2mathml",
+    "filelock",
+    "langdetect>=1.0.9",
+]
+
+[project.optional-dependencies]
+local = ["docling[vlm,ocrmac]==2.156.0"]
+remote = ["httpx"]
+
+[project.scripts]
+readweb = "readweb.app.cli:main"
+
+[dependency-groups]
+dev = ["pytest", "httpx", "beautifulsoup4", "ruff", "pyright", "pypdf"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.ruff]
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "B"]
+
+[tool.pyright]
+pythonVersion = "3.12"
+include = ["src/readweb/core", "src/readweb/adapters/pdf/plugin_base.py"]
+typeCheckingMode = "strict"
+venvPath = "."
+venv = ".venv"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

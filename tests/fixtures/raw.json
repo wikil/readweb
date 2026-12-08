@@ -1,0 +1,4 @@
+[
+ {"page_num":1,"status":"ok","elapsed_ms":7,"requested_at":"2026-01-01T00:00:00Z","blocks":[{"label":"text","bbox":[0.20,0.30,0.6,0.45],"runs":[{"type":"text","text":"An ex-"}]}]},
+ {"page_num":2,"status":"ok","elapsed_ms":8,"requested_at":"2026-01-01T00:00:00Z","blocks":[{"label":"text","bbox":[0.20,0.30,0.65,0.45],"runs":[{"type":"text","text":"ample ends."}]}]}
+]

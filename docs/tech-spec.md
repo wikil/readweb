@@ -1,6 +1,6 @@
 # ReadWeb 技术栈与设计规范（Tech Stack & Design Spec）
 
-状态：v1.3 基线（随 design.md v1.3 同步：缓存命名空间改为兼容版本、raw / slices 分层、引擎输出清洗、章节级文档身份与冻结章节、版本下限由 spike 实测锁定、深色模式裁图分类；v1.2：经联网核实版本、许可证、行内公式管线与浏览器扩展兼容性，跨平台、远程引擎、尾段扣留、零文本页码锚点）
+状态：v1.4 基线（随 design.md v1.4 / v1-plan.md v1.5 同步：公式渲染路线由 Task 0b 胜出方案决定、远程插件仅对实测端点声明兼容、bbox 相对最终可见原页图归一化、补齐双向边界扣留与误删检测契约；v1.3：缓存命名空间改为兼容版本、raw / slices 分层、引擎输出清洗、章节级文档身份与冻结章节、版本下限由 spike 实测锁定、深色模式裁图分类）
 关联文档：[docs/design.md](design.md) ｜ [docs/v1-plan.md](v1-plan.md)
 
 ---
@@ -16,9 +16,10 @@
 | **代码质量工具** | **`ruff`**（Lint + Format）+ **`pyright`**（类型检查） | 统一使用 `ruff` 替代 Black/isort/Flake8；明确选用 `pyright` 对核心数据模型与协议接口执行严格类型检查。 |
 | **PDF 探针与光栅化** | **`pypdfium2` (`>=5.0`)** + **`Pillow`** | ⚠️ **许可证排雷**：放弃 `PyMuPDF`（GNU AGPL-3.0 强传染协议），改用基于 Google PDFium 的 **`pypdfium2`（Apache-2.0 / BSD 宽松协议）**——它本身已是 `Docling` 底层依赖，支持高速页面转 PIL/WebP、书签目录（`get_toc()`）提取及坐标裁图。 |
 | **首发 PDF 解析插件** | **`docling`**（MIT 协议，含标准管线与 `Granite-Docling-MLX` VLM 管线；Granite-Docling 需要较新版本，**版本下限由 Task 0a 按实测锁定于 `uv.lock`**，模型 revision 写入插件 `config_hash`） | ⚠️ **行内公式关键核实**：Docling 默认模块化管线的 `do_formula_enrichment` 仅识别独立 `FORMULA` 块，易漏转句内数学符号；而其内置的 **`VlmPipeline`（`Granite-Docling-258M-MLX`）** 支持端到端同时将**行内与独立公式**转为 LaTeX 且支持 Apple MLX 加速。v1 启动首步即实测两条管线（及远程 API 候选）的正文保真、行内公式质量与单页耗时，择优定为默认配置。注意：`Marker` 代码为 **GPL-3.0**、模型权重为修改版 Open RAIL-M，并非宽松协议，只能作为隔离子进程的参照插件。 |
-| **远程解析引擎（可选）** | 第三方解析 API / 自托管解析服务（v1 首发候选：`OXR API`，兼容 OXR Free API、自托管 OXR 与商业 SoMark API，纯 `httpx` 调用） | 与本地引擎实现同一 `PdfParserPlugin` 协议，声明 `remote=True`、`privacy_notice` 与并发上限；首次启用时必须明示文档内容会上传给第三方（及免费接口可能用于模型改进等条款），凭据只保存在本地配置，且 Free API 仅作可选实验/个人引擎而非唯一默认引擎。 |
+| **远程解析引擎（可选）** | 第三方解析 API / 自托管解析服务（v1 首发候选：`OXR Free API`，纯 `httpx` 调用，预留 `base_url` / `api_key` 配置口，**仅对实际测过的端点声明兼容**） | 与本地引擎实现同一 `PdfParserPlugin` 协议，声明 `remote=True`、`privacy_notice` 与并发上限；首次启用时必须明示文档内容会上传给第三方（及免费接口可能用于模型改进等条款），凭据只保存在本地配置，且 Free API 仅作可选实验/个人引擎而非唯一默认引擎。 |
 | **Web 服务与实时推送** | **`FastAPI` (`>=0.115`)** + **`uvicorn`** + **`Jinja2`** | 原生异步支持，v1 承载本地网页阅读与静态资源服务，v2 无缝承载文件上传队列与 `StreamingResponse`（SSE 渐进解锁推送）。 |
 | **数据校验与存储** | **`Pydantic v2`** + 内容寻址文件分片（v2+ 可选 `SQLite`） | 文档以源文件 sha256 前 12 位标识（与文件名无关），导入时复制源文件入库；分片按 `<engine>@<compat_version>-<config_hash>` 隔离（补丁升级不使缓存失效，精确版本记录在分片内），引擎原始结果存 `raw/`、归一化结果存 `slices/`（可从 `raw/` 重算），全部原子写入（存储结构见 v1-plan §2.4）。 |
+| **公式渲染与语种推断** | **`latex2mathml`**（MIT，服务端直出原生 MathML Core 并经 XML 节点/属性白名单重建）+ **`langdetect`**（Apache-2.0，正文语种抽样推断） | Task 0b 实测拍板：KaTeX 默认输出在 `textContent` 中使公式文本重复 3 次，而服务端原生 MathML 仅出现 1 次且彻底消除前端渲染竞态；复制通过轻量化 `copy` 事件在选区副本上还原 `$...$` / `$$...$$`；语种推断确保英文论文自动触发沉浸式翻译与 Chrome 内置翻译。 |
 | **HTML 清洗** | **`nh3`**（MIT，Rust `ammonia` 的 Python 绑定） | 解析引擎产出的 `table_html` 等 HTML 片段视为不可信输入，按白名单清洗后才进入模板；链接协议限定 `http` / `https` / `mailto` / `#`。 |
 
 > **开源协议合规红线**：主干核心依赖一律限定在 **MIT / Apache-2.0 / BSD** 等宽松许可证范围内；若后续实验引入 AGPL 类可选解析插件（如 `MinerU` 部分组件或 `PyMuPDF4LLM`），必须通过独立可选依赖组及子进程边界严格隔离，绝不混入主包依赖。
@@ -50,10 +51,10 @@
 
 ### 2.2 数学公式与代码渲染规范
 
-- **首发公式引擎**：本地离线打包 **`KaTeX`（锁定 `v0.19.1`，版本号记录在 vendor 目录中）+ 官方 `contrib/copy-tex` 扩展**（统一存放于 `src/readweb/renderer/static/vendor/katex/`，绝不依赖外网 CDN）。
-  - *注*：现代浏览器已全面原生支持 MathML Core（可通过 `Temml` 或服务端转换输出），当前首发选 `KaTeX` 取其跨浏览器像素级排版一致性，同时在代码层收口为单一渲染函数，保留平滑切换能力。
-  - *待实测*：KaTeX 默认输出 HTML + MathML 双层，段落 `textContent` 中公式文本可能重复，影响翻译插件与 Hypothesis 锚点；服务端直接输出原生 MathML 可彻底消除“先渲染再插入”的竞态。两者在 v1 Task 0b 中对照实测，结论决定是否切换。
-- **安全与容错**：KaTeX 保持 `trust: false`（禁用 `\href`、`\includegraphics` 等可引入外部资源的命令）并统一开启 `throwOnError: false`，个别 OCR 残损的 LaTeX 语法以柔和琥珀色源码提示展示，绝不导致整页脚本中断；独立公式旁提供一键切换查看原书裁剪图。
+- **已拍板公式引擎（Task 0b 胜出：服务端原生 MathML Core）**：
+  - 由服务端通过 `latex2mathml`（前置处理 `aligned`/`align`/`gather` 环境并提取 `\tag{...}`）直出浏览器原生 MathML，再经 XML 节点/属性白名单重建后内联输出——彻底消除前端渲染竞态与 KaTeX HTML+MathML 双层导致的 `textContent` 重复问题；`Cmd+C` 复制由 `reader.js` 操作选区副本还原行内 `$...$` 与独立 `$$...$$` LaTeX，不改动活动 DOM。
+  - 若单个公式转换失败，独立公式按需退回 `/assets/<doc_id>/<ns>/block/<id>` 原页裁图展示（平时不预生成公式裁图），行内公式以柔和琥珀色源码提示展示，绝不中断整页渲染。
+- **安全与容错**：服务端 MathML 经 XML 节点与属性白名单重建（禁用链接与脚本等危险节点），公式长度上限 8192；单个转换失败的独立公式按需回退至原页裁图展示，行内公式以柔和琥珀色源码提示展示，绝不导致整页渲染中断；独立公式旁提供一键切换查看原页定位。
 - **插件隔离铁律**：
   - 行内公式：`<span class="math-inline notranslate" translate="no" data-latex="...">...</span>`（必须嵌在 `<p>` 内，使翻译插件将其视为句内不可译名词保留语序）。
   - 独立公式、代码块、公式编号、页码锚点按钮：一律添加 `translate="no" class="... notranslate"`。
@@ -120,7 +121,7 @@ ReadWeb 的核心界面必须在 **“英文原貌深读”** 与 **“沉浸式
    - `src/readweb/core/`：纯数据结构（`Slice`, `Block`, `InlineRun`）与内容寻址分片存储，不依赖 Web 框架或具体解析器。
    - `src/readweb/adapters/`：文档探针、光栅化裁图与纯解析插件实现（`adapters/pdf/plugins/`，本地与远程引擎；插件只识别，不过滤、不裁图）。
    - `src/readweb/pipeline/`：解析编排与核心归一化层（页眉页脚过滤、标题校正、兜底裁图、续接信号、文本层完整性校验）；v2 调度器在此。
-   - `src/readweb/renderer/`：章节组装、渲染时跨页缝合与尾段扣留、Jinja2 模板与静态资产（`static/{style.css, reader.js, vendor/katex/}`）。
+   - `src/readweb/renderer/`：章节组装、渲染时跨页缝合与尾段扣留、Jinja2 模板与静态资产（`static/{style.css, reader.js}`）。
    - `src/readweb/app/`：FastAPI 路由与 CLI 薄封装。
-3. **契约与快照测试策略**：使用 `pytest` 对核心不变量做自动化断言（所有公式/代码/页码锚点必带 `translate="no"` 与 `notranslate`、页码锚点不含文本节点、坐标归一化在 `[0, 1]` 区间、跨页断句正确合并、无法结构化的区域必有兜底裁图、引擎 HTML 已清洗），并保留典型页的 HTML 结构快照，便于日后横向切换解析插件时直观回归对比。
+3. **契约与快照测试策略**：使用 `pytest` 对核心不变量做自动化断言（所有公式/代码/页码锚点必带 `translate="no"` 与 `notranslate`、页码锚点不含文本节点、相对最终可见原页图的坐标归一化在 `[0, 1]` 区间且覆盖旋转与非零 `CropBox`、跨页断句正确合并与首尾双向对称释放、无法结构化的区域必有兜底裁图、漏段与正文误删为页眉均触发可见告警、引擎 HTML 已清洗），并保留典型页的 HTML 结构快照，便于日后横向切换解析插件时直观回归对比。
 4. **测试夹具与仓库红线**：入库的夹具与快照只来自自行合成的样例（`tests/fixtures/`，`.gitignore` 已对其中的 PDF 放行）；契约测试通过回放录制的 `PageResult` 运行，不依赖本地模型或远程 API。基于受版权保护样本（含 arXiv 论文与 TNoC）的产物、快照与公式金标一律只存 `local/`。
