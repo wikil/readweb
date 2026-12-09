@@ -626,6 +626,6 @@ def test_plan_marks_track_a_complete_and_track_b_pending_in_chrome():
         assert f"[x] **Task {number}（" in text
     assert "[ ] **Task 5：" in text
     assert "Track A 已完成" in text
-    assert "Track B 待取得" in text
+    assert "**轨道 B：" in text
     assert "Chrome 为浏览器验收环境" in text
     assert "Safari" not in text

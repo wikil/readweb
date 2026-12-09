@@ -310,7 +310,7 @@ flowchart LR
     - 上传与删书竞态单测：超限流在中途立即 `413` 断开且无残留临时文件；删书与在途解析并发执行后磁盘无孤儿目录。
 
 - [ ] **Task 5：双轨千页级实战与浏览器扩展端到端验收**
-  - Chrome 为浏览器验收环境。Track A 已完成。Track B 待取得有明确开放许可的至少 200 页 PDF 后，使用真实 OXR 和 Chrome 扩展完成验收。见 [v2 验收记录](spikes/v2-acceptance.md)。
+  - Chrome 为浏览器验收环境。Track A 已完成。Track B 已使用 472 页 CC BY 4.0 教材完成真实 OXR 和 Chrome 扩展测试，冷缓存自动翻译、冷首段串行对照和默认并发下的顺读仍待通过。见 [v2 验收记录](spikes/v2-acceptance.md)。
   - **轨道 A：1004 页 `The-Nature-Of-Computation.pdf` 本地零上传全链路压测**（禁用远程引擎）：
     1. 浏览器拖拽导入 20MB / 1004 页 PDF：**流式入库 + `probe` 见目录 `< 2s`**；进入章节**首屏原页占位图可见 `< 500ms`**（后台 `textlayer` + `links` 同步构建不阻塞）；
     2. 验证前言罗马页码（`i..xviii`）与正文印刷页码双向跳页、共享章边界页内链 `/@p{N}` 跨章跳转准确；
