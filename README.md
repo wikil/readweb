@@ -1,47 +1,109 @@
-# ReadWeb
+<h1 align="center">ReadWeb</h1>
 
-将任意读物（PDF 论文、千页教材、电子书、文章等）按需转化为**纯净、语义化、对浏览器扩展生态友好的流式网页**，为所有读者提供零门槛的浏览器阅读体验。
+<p align="center">
+  Turn PDFs — research papers, textbooks, and ebooks — into <strong>clean, semantic, progressively unlocked web pages</strong> built for your browser ecosystem.
+</p>
 
-当前可用版本通过 OXR API 按页解析 PDF，在本机浏览器中连续阅读章节。四篇论文的实测质量见 [v1 验收记录](docs/spikes/v1-acceptance.md)。
+<p align="center">
+  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>
+</p>
 
-## 本机使用
+<p align="center">
+  <img src="docs/assets/demo.gif" alt="ReadWeb demo: bookshelf import, instant original page preview, progressive SSE unlock into flowing HTML with native MathML, and one-click original formula verification" width="880">
+</p>
 
-在仓库根目录运行：
+<p align="center">
+  <sub>Open a PDF from the bookshelf → <strong>instant page preview</strong> with zero wait → <strong>progressive unlock</strong> into flowing HTML &amp; native MathML → <strong>one-click original page verification</strong></sub>
+</p>
+
+---
+
+## Why ReadWeb
+
+- **Instant Open, Progressive Unlock**: Drop a PDF into the bookshelf and get its table of contents and page images immediately. Pages around your current viewport parse first and replace placeholders in-place over SSE — no waiting for an entire 1,000-page textbook to finish.
+- **Native MathML & Clean Reflow**: Inline and display equations render as standard native MathML, cross-page paragraphs stitch seamlessly, figures and tables stay crisp, and both printed/physical page jump and automatic Light/Dark mode are built in.
+- **Built for the Browser Ecosystem**: Instead of rebuilding closed translation, dictionary, or note silos, ReadWeb outputs clean semantic DOM with chapter language tags and `translate="no"` protection on formulas and code — working out of the box with Immersive Translate, pop-up dictionaries, Hypothesis annotations, and AI sidebars.
+- **Verify Against the Original Anytime**: Click any page marker or the equation check button (`核对原式`) to open the original PDF page with the exact source bounding box highlighted. Text-layer completeness checks flag suspected omissions automatically.
+- **Pluggable Engines & Privacy Control**: Configure remote parsing endpoints in the workbench (OXR API supported with explicit privacy opt-in before any page image leaves your machine). The parser layer is decoupled for plugging in local models or self-hosted backends.
+
+## Browser Extensions & Dark Mode
+
+<p align="center">
+  <img src="docs/assets/demo-bilingual-dark.gif" alt="ReadWeb with live Immersive Translate bilingual reading, intact native MathML formulas, and adaptive dark mode" width="880">
+</p>
+
+<p align="center">
+  <sub>Live bilingual reading with <strong>Immersive Translate</strong> (inline &amp; display MathML stays intact) + automatic <strong>Dark Mode</strong> (<code>prefers-color-scheme: dark</code>)</sub>
+</p>
+
+## Quick Start
+
+### Run Locally (Recommended)
+
+Requires Python 3.12 and [uv](https://docs.astral.sh/uv/):
 
 ```sh
-uv run --extra remote readweb parse local/14-attention-is-all-you-need.pdf --engine oxr-api --pages 3-4
+git clone https://github.com/wikil/readweb.git
+cd readweb
+uv run readweb
+```
+
+This launches the local web workbench (default `http://127.0.0.1:8000`) and opens it in your browser:
+
+1. **Import a PDF**: Drag and drop a PDF onto the bookshelf for instant table of contents and page previews.
+2. **Configure a Parser Engine**: Open **Engine Settings** (`引擎设置`) in the top right, confirm the privacy notice, test the connection, and save.
+3. **Start Reading**: Open any chapter — unparsed pages show their original scan immediately and unlock into flowing web prose as you read.
+
+> Data is stored in your OS user data directory by default. Override it with `--store <dir>` or `READWEB_STORE`. Use `uv run readweb serve --port 8765 --no-open` to change the port or disable auto-opening the browser.
+
+<details>
+<summary>Docker Private Deployment</summary>
+
+Binding to a non-loopback address or setting a public origin automatically enables private-deployment auth and requires `READWEB_AUTH_TOKEN` (or `READWEB_AUTH_TOKEN_FILE`):
+
+```sh
+docker build -t readweb .
+docker run -d -p 8000:8000 -v readweb-data:/data \
+  -e READWEB_AUTH_TOKEN="replace-with-strong-token" \
+  readweb
+```
+
+When serving behind a reverse proxy, also set `READWEB_PUBLIC_ORIGIN=https://your-domain.example`.
+
+</details>
+
+<details>
+<summary>CLI Batch Parsing (Optional)</summary>
+
+Pre-parse specific pages or chapters from the terminal before opening the workbench:
+
+```sh
+uv run readweb parse path/to/paper.pdf --engine oxr-api --pages 1-5
 uv run readweb serve
 ```
 
-打开 [本机阅读页](http://127.0.0.1:8000/)，选择文档和章节。未解析页显示原图，再次运行解析命令并刷新页面即可继续阅读。点击页码或“核对原式”可对照原页。示例中的 PDF 为本地实验资产，也可以传入自己的文件路径。
+- Use `--pages 1-5` for physical page ranges or `--chapter 3` / `--chapter <slug>` for a chapter (defaults to the first chapter when both are omitted).
+- Add `--retry-failed` to retry failed pages; customize the remote endpoint with `READWEB_OXR_BASE_URL` and `READWEB_OXR_API_KEY`.
+- Local Docling adapters live in the optional `local` dependency group (local model selection currently paused).
 
-- `--pages 3-4` 选择物理页码，`--chapter 3` 或 `--chapter <slug>` 选择章节。省略两者时解析第一章。失败页可用相同参数加 `--retry-failed` 重试。
-- `--engine oxr-api` 将选中的页面图像发送到第三方免费服务，该服务可能用数据改进模型。实测端点为 OXR 中国镜像。可通过本机环境变量 `READWEB_OXR_BASE_URL`、`READWEB_OXR_API_KEY` 配置其他服务，兼容性需另行验证。
-- 导入的 PDF、原页、raw、Slice 和裁图默认在 `local/store/`。`READWEB_STORE` 或两个子命令各自的 `--store` 可指定其他目录。`serve --port 8765` 可改端口。
-- Docling 标准与 VLM 适配器在可选依赖组 `local` 中。本地模型部署与实测选型已暂缓。
+</details>
 
-## 开发验证
+## Development
 
 ```sh
 uv run pytest
-uv run ruff check
+uv run ruff check src tests
 uv run pyright
 ```
 
-## 核心理念
+## Documentation
 
-- **Web 体验优先**：开箱即用的 Web 阅读工作台，导入即读；支持本地运行与私有部署。
-- **渐进式即开即读（Progressive Unlock）**：面向长文档与大部头书籍，按阅读视口按需解析、随读随解锁，无需等待整本书解析完成。
-- **借力浏览器生态，不造封闭轮子**：不自建翻译、词典、TTS 或封闭笔记系统；专注输出对沉浸式翻译、划词词典、批注高亮、侧边栏 AI 伴读高度友好的标准语义 DOM，确保数学公式、代码块和正文在扩展介入及复制粘贴时完好无损。
-- **可核对原文**：保留出处页码与坐标映射，随时对照原始页面，支持公式与图表核对。
-- **可插拔解析引擎**：统一 Block 流 IR，底层解析引擎支持本地模型（如 Docling / Granite-Docling-MLX）与远程解析 API 灵活切换。
+*(Project design and engineering docs are currently written in Chinese.)*
 
-## 项目文档
+- [Architecture & North Star](docs/design.md) — Vision, Progressive Unlock, and browser-ecosystem principles
+- [Tech Stack & Design Spec](docs/tech-spec.md) — Rendering contract, typography, and architecture conventions
+- [v2 Plan](docs/v2-plan.md) · [v2 Acceptance](docs/spikes/v2-acceptance.md) · [v1 Acceptance](docs/spikes/v1-acceptance.md)
 
-- [顶层设计纲领（Architecture & North Star）](docs/design.md)
-- [技术栈与设计规范（Tech Stack & Design Spec）](docs/tech-spec.md)
-- [v1 实施计划](docs/v1-plan.md)
+## License
 
-## 许可证
-
-本项目基于 [MIT License](LICENSE) 开源。
+Released under the [MIT License](LICENSE).
