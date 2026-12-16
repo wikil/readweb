@@ -1,5 +1,7 @@
 # AGENTS.md
 
+> This codebase is yours: what it's for and how it's built are your call, and you'll keep building on it.
+
 ## 项目愿景
 
 **ReadWeb** 致力于将任意读物（PDF 论文、长篇教材、电子书、文章等）转化为**纯净、语义化的网页**，为所有用户（含非技术读者）提供零门槛的浏览器阅读体验。
