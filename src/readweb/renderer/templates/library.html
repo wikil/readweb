@@ -18,16 +18,20 @@
   </ul>
 </main>
 <dialog id="settings" class="form-dialog" aria-label="引擎设置">
-  <h2>OXR API</h2>
+  <h2>引擎设置</h2>
   <form id="engine-settings">
+    <label>默认解析引擎 <select name="default_engine"></select></label>
+    <label>服务提供方 <select name="provider"></select></label>
+    <p id="provider-privacy"></p>
     <label><input type="checkbox" name="enabled"> 启用远程解析</label>
     <label>服务地址 <input name="base_url" type="url" required></label>
-    <label>API 密钥 <input name="api_key" type="password" autocomplete="new-password"></label>
-    <label>并发数 <input name="max_concurrency" type="number" min="1" max="4" required></label>
+    <label>API 密钥 <span id="key-hint"></span><input name="api_key" type="password" autocomplete="new-password"></label>
+    <label>并发数 <input name="max_concurrency" type="number" min="1" required></label>
     <label><input name="allow_background_p2" type="checkbox"> 空闲时解析本章其余页面</label>
     <p>远程引擎会接收待解析页的原图。书架现有 {{ documents|sum(attribute='meta.page_count') - documents|sum(attribute='ready') }} 页尚未解析。</p>
     <label><input type="checkbox" name="acknowledge_privacy"> 我同意将所选页面发送到上述服务</label>
-    <div class="book-actions"><button>保存</button><button id="test-engine" type="button">测试连接</button></div>
+    <div class="book-actions"><button>保存</button><button id="test-engine" type="button" aria-describedby="test-notice">测试连接</button></div>
+    <small id="test-notice"></small>
     <output id="settings-status" class="form-status" role="status"></output>
   </form>
   <form method="dialog"><button>关闭</button></form>

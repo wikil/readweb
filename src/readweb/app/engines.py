@@ -1,70 +1,138 @@
-"""Resolve dispatchable engines independently of persisted cache metadata."""
+"""Single engine catalog for the workbench, reader and CLI."""
 
-import io
-import ipaddress
-import socket
+import os
+from collections.abc import Callable
+from dataclasses import dataclass
+from functools import partial
 from importlib.util import find_spec
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit
 
-from PIL import Image
-
+from readweb.adapters.pdf.http_guard import UrlResolver, resolve_public_url
+from readweb.adapters.pdf.plugin_base import RemotePdfParser
+from readweb.adapters.pdf.plugins.deepseek_ocr import (
+    DEFAULT_BASE_URL,
+    DeepSeekOcrParser,
+)
 from readweb.adapters.pdf.plugins.docling import DoclingParser
-from readweb.adapters.pdf.plugins.oxr import OxrParser
-from readweb.core.config import OxrEngineConfig, load_config
+from readweb.adapters.pdf.plugins.oxr import ENDPOINT, OxrParser
+from readweb.core.config import (
+    LEGACY_PROVIDER,
+    AppConfig,
+    RemoteEngineConfig,
+    load_config,
+    public_settings,
+)
 from readweb.core.store import Store
 from readweb.pipeline.scheduler import EngineSpec
 
-ENGINE_NAMES = {
-    "oxr-api": "OXR API",
-    "docling-std": "Docling Standard",
-    "docling-vlm": "Docling VLM",
-}
+LOCAL_ENGINES = {"docling-std": "Docling Standard", "docling-vlm": "Docling VLM"}
 
-_NAT64 = ipaddress.IPv6Network("64:ff9b::/96")
-_V4_COMPATIBLE = ipaddress.IPv6Network("::/96")
+
+@dataclass(frozen=True)
+class RemoteProviderSpec:
+    id: str
+    label: str
+    default_base_url: str
+    requires_api_key: bool
+    default_concurrency: int
+    max_concurrency_limit: int
+    privacy_summary: str
+    build: Callable[[RemoteEngineConfig, UrlResolver | None], RemotePdfParser]
+    key_env: str
+    url_env: str
+    test_notice: str = ""
+
+    def defaults(self):
+        return RemoteEngineConfig(
+            base_url=self.default_base_url, max_concurrency=self.default_concurrency
+        )
+
+    def settings(self, config: AppConfig):
+        return config.remotes.get(self.id) or self.defaults()
+
+    def ready(self, remote: RemoteEngineConfig) -> bool:
+        return bool(
+            remote.enabled
+            and remote.privacy_acknowledged_at
+            and remote.max_concurrency <= self.max_concurrency_limit
+            and (not self.requires_api_key or (remote.api_key or "").strip())
+        )
+
+    def cli_plugin(self):
+        key = os.environ.get(self.key_env, "").strip()
+        if self.requires_api_key and not key:
+            raise ValueError(f"请先设置 {self.key_env} 以使用 {self.label}")
+        try:
+            remote = RemoteEngineConfig(
+                base_url=os.environ.get(self.url_env, self.default_base_url),
+                api_key=key,
+            )
+        except ValueError:
+            raise ValueError(f"{self.url_env} 地址无效") from None
+        return self.build(remote, None)
+
+
+PROVIDERS = {
+    spec.id: spec
+    for spec in (
+        RemoteProviderSpec(
+            id="oxr-api",
+            label="OXR API",
+            default_base_url=ENDPOINT,
+            requires_api_key=False,
+            default_concurrency=2,
+            max_concurrency_limit=4,
+            privacy_summary="免费端点无需密钥，服务可能将页面数据用于模型改进。",
+            key_env="READWEB_OXR_API_KEY",
+            url_env="READWEB_OXR_BASE_URL",
+            build=lambda cfg, resolver: OxrParser(
+                cfg.base_url, cfg.api_key, resolve_target=resolver
+            ),
+        ),
+        RemoteProviderSpec(
+            id="deepseek-ocr",
+            label="DeepSeek OCR",
+            default_base_url=DEFAULT_BASE_URL,
+            requires_api_key=True,
+            default_concurrency=4,
+            max_concurrency_limit=12,
+            privacy_summary="DeepSeek 官方按成功页数计费，每千页 1.5 元。文件不存入 Files API，不用于对话模型。",
+            test_notice="测试连接将发送一张 128×80 测试图，消耗 1 页识别配额（约 ¥0.0015）。",
+            key_env="DEEPSEEK_API_KEY",
+            url_env="READWEB_DEEPSEEK_BASE_URL",
+            build=lambda cfg, resolver: DeepSeekOcrParser(
+                cfg.base_url, cfg.api_key, resolve_target=resolver
+            ),
+        ),
+    )
+}
+ENGINE_NAMES = {
+    **LOCAL_ENGINES,
+    **{name: spec.label for name, spec in PROVIDERS.items()},
+}
 
 
 class EngineRegistry:
     def __init__(self, root: Path, *, private: bool = False):
         self.root = root
-        self.private = private
-
-    @staticmethod
-    def oxr_namespace(oxr: OxrEngineConfig) -> str:
-        return OxrParser(oxr.base_url).info.namespace
+        self.resolver = partial(resolve_public_url, private=private)
 
     def resolve(self, directory: Path, requested: str = "") -> EngineSpec | None:
         config = load_config(self.root)
-        oxr = config.oxr
         name = requested.split("@", 1)[0] or config.default_engine
-        if name in {"docling-std", "docling-vlm"} and find_spec("docling") is not None:
+        if name in LOCAL_ENGINES and find_spec("docling") is not None:
             plugin = DoclingParser(name)
             if not requested or requested in {name, plugin.info.namespace}:
                 return EngineSpec(plugin.info, lambda: DoclingParser(name))
-        if (
-            name == "oxr-api"
-            and oxr.enabled
-            and oxr.privacy_acknowledged_at
-            and find_spec("httpx") is not None
-        ):
-
-            def factory():
-                return OxrParser(
-                    oxr.base_url,
-                    oxr.api_key,
-                    resolve_target=_public_target if self.private else None,
-                )
-
-            plugin = factory()
-            info = plugin.info.model_copy(
-                update={"max_concurrency": oxr.max_concurrency}
+        provider = PROVIDERS.get(name)
+        if provider and provider.ready(remote := provider.settings(config)):
+            factory = partial(provider.build, remote, self.resolver)
+            parser = factory()
+            info = parser.info.model_copy(
+                update={"max_concurrency": remote.max_concurrency}
             )
             return EngineSpec(
-                info,
-                factory,
-                oxr.allow_background_p2,
-                plugin.parse_async,
+                info, factory, remote.allow_background_p2, parser.parse_async
             )
         if info := Store.read_engine_info(directory, requested):
             return EngineSpec(info, None)
@@ -77,62 +145,27 @@ class EngineRegistry:
             if (spec := self.resolve(directory, name)) and spec.factory is not None
         ]
 
-
-def _public_address(address) -> bool:
-    if not address.is_global or address.is_multicast:
-        return False
-    if isinstance(address, ipaddress.IPv6Address):
-        if address in _NAT64 or address in _V4_COMPATIBLE:
-            return False
-        embedded = (address.ipv4_mapped, address.sixtofour, *(address.teredo or ()))
-        return all(
-            ip is None or (ip.is_global and not ip.is_multicast) for ip in embedded
-        )
-    return True
-
-
-def request_target(base_url: str, private: bool):
-    endpoint = base_url + "/parse/sync"
-    if not private:
-        return endpoint, {}, {}
-    url = urlsplit(endpoint)
-    host = url.hostname
-    if host is None:
-        raise ValueError("端点缺少主机名")
-    port = url.port or (443 if url.scheme == "https" else 80)
-    addresses = {
-        ipaddress.ip_address(address[4][0])
-        for address in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    }
-    if not addresses or not all(map(_public_address, addresses)):
-        raise ValueError("私有部署仅允许公网解析端点")
-    # Connect to the validated IP, while checking TLS against the configured name.
-    ip = min(addresses, key=lambda value: (value.version, int(value)))
-    netloc = f"[{ip}]:{port}" if ip.version == 6 else f"{ip}:{port}"
-    pinned = urlunsplit((url.scheme, netloc, url.path, "", ""))
-    return pinned, {"Host": url.netloc}, {"sni_hostname": host}
-
-
-def _public_target(base_url: str):
-    return request_target(base_url, True)
-
-
-def test_connection(config: OxrEngineConfig, private: bool) -> bool:
-    import httpx
-
-    endpoint, headers, extensions = request_target(config.base_url, private)
-    with io.BytesIO() as data:
-        with Image.new("RGB", (128, 80), "white") as sample:
-            from PIL import ImageDraw
-
-            ImageDraw.Draw(sample).text((12, 30), "ReadWeb", fill="black")
-            sample.save(data, "PNG")
-        with httpx.Client(timeout=15, trust_env=False) as client:
-            response = client.post(
-                endpoint,
-                headers=headers,
-                extensions=extensions,
-                data={"output_formats": "json", "api_key": config.api_key or "dummy"},
-                files={"file": ("test.png", data.getvalue(), "image/png")},
+    def describe(self, config: AppConfig):
+        providers = []
+        for spec in PROVIDERS.values():
+            remote = spec.settings(config)
+            providers.append(
+                dict(
+                    id=spec.id,
+                    label=spec.label,
+                    requires_api_key=spec.requires_api_key,
+                    default_base_url=spec.default_base_url,
+                    max_concurrency_limit=spec.max_concurrency_limit,
+                    privacy_summary=spec.privacy_summary,
+                    test_notice=spec.test_notice,
+                    available=spec.ready(remote),
+                    settings=public_settings(remote),
+                )
             )
-    return response.is_success and response.json().get("code") == 0
+        return {
+            # Older bookshelf clients still read the flat settings.
+            **public_settings(PROVIDERS[LEGACY_PROVIDER].settings(config)),
+            "default_engine": config.default_engine,
+            "providers": providers,
+            "local_engines": LOCAL_ENGINES if find_spec("docling") is not None else {},
+        }

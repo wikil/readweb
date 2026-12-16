@@ -20,7 +20,7 @@ from pypdf.generic import Fit
 from test_phase1_integrity import line, text_page
 from test_phase2_workbench import ORIGIN, Feed, eventually, metadata, upload
 
-from readweb.adapters.pdf import links, textlayer
+from readweb.adapters.pdf import http_guard, links, textlayer
 from readweb.adapters.pdf.adapter import PDF_GATE, probe
 from readweb.adapters.pdf.plugins import oxr
 from readweb.app import engines
@@ -418,12 +418,12 @@ def test_first_render_language_matches_index_and_short_chapter_inherits_majority
 )
 def test_private_endpoint_rejects_transition_addresses(address, monkeypatch):
     monkeypatch.setattr(
-        engines.socket,
+        http_guard.socket,
         "getaddrinfo",
         lambda *_a, **_kw: [(0, 0, 0, "", (address, 443))],
     )
     with pytest.raises(ValueError):
-        engines.request_target("https://engine.example/v1", True)
+        http_guard.resolve_public_url("https://engine.example/v1", private=True)
 
 
 def test_actual_private_parse_rechecks_resolution_before_rasterizing(monkeypatch):
@@ -432,13 +432,13 @@ def test_actual_private_parse_rechecks_resolution_before_rasterizing(monkeypatch
 
     monkeypatch.setattr(oxr, "image", never)
     monkeypatch.setattr(
-        engines.socket,
+        http_guard.socket,
         "getaddrinfo",
         lambda *_a, **_kw: [(0, 0, 0, "", ("127.0.0.1", 443))],
     )
     parser = oxr.OxrParser(
         "https://rebound.example/v1",
-        resolve_target=lambda base: engines.request_target(base, True),
+        resolve_target=lambda base: http_guard.resolve_public_url(base, private=True),
     )
     sl = asyncio.run(parser.parse_async(FIXTURES / "flow.pdf", 1))
     assert sl.error_kind == "config"

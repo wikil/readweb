@@ -25,7 +25,7 @@ from fastapi.responses import (
     StreamingResponse,
 )
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field
 from pypdfium2 import PdfiumError
 from starlette.requests import ClientDisconnect
 
@@ -33,10 +33,8 @@ from readweb.adapters.pdf.adapter import PageLimitExceeded, crop_page, page_imag
 from readweb.adapters.pdf.links import load as load_links
 from readweb.adapters.pdf.textlayer import language_for_chapter, probe_with_languages
 from readweb.core.config import (
-    OxrEngineConfig,
     SettingsUpdate,
     load_config,
-    public_settings,
     update_settings,
 )
 from readweb.core.language import detect
@@ -58,7 +56,11 @@ from readweb.renderer.render import (
 )
 
 from .auth import Security
-from .engines import EngineRegistry, request_target, test_connection
+from .engines import ENGINE_NAMES, PROVIDERS, EngineRegistry
+
+
+class EngineTest(BaseModel):
+    provider: str | None = None
 
 
 class Cursor(BaseModel):
@@ -179,6 +181,13 @@ def create_app(
         }
         if default and infos.get(fallback) is None:
             infos[fallback] = default.info
+        # An explicitly switched page may still be awaiting its first atomic
+        # commit. Its OCR capability must not depend on the current default.
+        for namespace, info in infos.items():
+            if namespace and info is None:
+                spec = engine_for(directory, namespace)
+                if spec and spec.info.namespace == namespace:
+                    infos[namespace] = spec.info
         ocr = {
             n: bool(infos[namespace] and infos[namespace].supports_ocr)
             for n, namespace in ns.items()
@@ -664,40 +673,56 @@ def create_app(
 
     @app.get("/api/settings")
     def get_settings():
-        return public_settings(load_config(root))
+        return registry.describe(load_config(root))
 
     @app.post("/api/settings")
-    async def settings(body: SettingsUpdate):
+    async def settings(request: Request):
+        # FastAPI validation errors can echo a submitted credential.
         try:
-            base_url = OxrEngineConfig.validate_url(body.base_url)
-            if security.private and body.enabled:
-                await anyio.to_thread.run_sync(request_target, base_url, True)
-        except (ValidationError, ValueError, OSError):
-            raise HTTPException(422, "解析端点无效") from None
-        async with mutations:
-            return save_settings(body)
-
-    def save_settings(body: SettingsUpdate):
-        try:
-            config = load_config(root)
-            before = engine_for(root, "")
-            value = update_settings(root, body)
-        except (ValidationError, ValueError, OSError):
-            raise HTTPException(422, "解析端点无效") from None
-        revoked_pinned = 0
-        if config.oxr.dispatch_identity() != value.oxr.dispatch_identity():
-            revoked_pinned = scheduler.revoke_remote_jobs(
-                registry.oxr_namespace(config.oxr)
-            )
-        if (
-            config.oxr.max_concurrency != value.oxr.max_concurrency
-            or config.oxr.base_url != value.oxr.base_url
+            body = SettingsUpdate.model_validate(await request.json())
+        except ValueError:
+            raise HTTPException(422, "引擎设置无效") from None
+        provider = PROVIDERS.get(body.provider)
+        if not provider or (
+            body.default_engine is not None and body.default_engine not in ENGINE_NAMES
         ):
-            scheduler.set_remote_capacity(
-                registry.oxr_namespace(value.oxr), value.oxr.max_concurrency
-            )
-        after = engine_for(root, "")
+            raise HTTPException(422, "未知引擎")
+        async with mutations:
+            config = load_config(root)
+            old = provider.settings(config)
+            try:
+                candidate = body.apply(old, provider.max_concurrency_limit)
+                if (
+                    security.private
+                    and candidate.enabled
+                    and body.model_fields_set - {"provider", "default_engine"}
+                ):
+                    await anyio.to_thread.run_sync(
+                        registry.resolver, candidate.base_url
+                    )
+                before = engine_for(root, "")
+                value = update_settings(
+                    root, body, provider.defaults(), provider.max_concurrency_limit
+                )
+            except (ValueError, OSError):
+                raise HTTPException(422, "解析端点或并发数无效") from None
+            remote = provider.settings(value)
+            revoked_pinned = 0
+            if old.dispatch_identity() != remote.dispatch_identity():
+                revoked_pinned = scheduler.revoke_remote_jobs(
+                    provider.build(old, None).info.namespace
+                )
+            if (
+                old.max_concurrency != remote.max_concurrency
+                or old.base_url != remote.base_url
+            ):
+                scheduler.set_remote_capacity(
+                    provider.build(remote, None).info.namespace, remote.max_concurrency
+                )
+            invalidate_defaults(before, engine_for(root, ""))
+            return {**registry.describe(value), "revoked_pinned_jobs": revoked_pinned}
 
+    def invalidate_defaults(before, after):
         def capabilities(spec):
             return (
                 (spec.info.namespace, spec.info.supports_ocr) if spec else ("", False)
@@ -725,12 +750,23 @@ def create_app(
                         ),
                     )
                 scheduler.notify(doc_id)
-        return {**public_settings(value), "revoked_pinned_jobs": revoked_pinned}
 
     @app.post("/api/settings/test-engine")
-    def engine_test():
+    def engine_test(body: EngineTest | None = None):
+        config = load_config(root)
+        provider = PROVIDERS.get(
+            body.provider
+            if body and body.provider is not None
+            else config.default_engine
+        )
+        if provider is None:
+            raise HTTPException(422, "请选择远程引擎")
+        remote = provider.settings(config)
+        if provider.requires_api_key and not (remote.api_key or "").strip():
+            raise HTTPException(422, "请先保存 API 密钥")
         try:
-            return {"ok": test_connection(load_config(root).oxr, security.private)}
+            ok, message = provider.build(remote, registry.resolver).test_connection()
+            return {"ok": ok, "message": message}
         except ValueError:
             raise HTTPException(422, "测试端点或返回结果无效") from None
         except Exception:

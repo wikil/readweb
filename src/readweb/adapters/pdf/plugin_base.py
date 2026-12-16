@@ -44,3 +44,11 @@ class BasePdfParser:
 
     def parse_pages(self, pdf_path: Path, page_nums: list[int]) -> list[PageResult]:
         return [self.parse_page(pdf_path, num) for num in page_nums]
+
+
+class RemotePdfParser(PdfParserPlugin, Protocol):
+    """Optional capabilities for remote providers. Local plugins stay synchronous."""
+
+    async def parse_async(self, pdf_path: Path, page_num: int) -> PageResult: ...
+
+    def test_connection(self) -> tuple[bool, str]: ...

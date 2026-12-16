@@ -1,24 +1,18 @@
 import re
-from collections.abc import Callable
-from datetime import UTC, datetime
-from email.utils import parsedate_to_datetime
 from hashlib import sha256
-from io import BytesIO
-from pathlib import Path
-from time import monotonic
 
 from readweb.core.config import DEFAULT_OXR_URL
-from readweb.core.inline import split_math
+from readweb.core.inline import (
+    normalize_math_delimiters,
+    split_math,
+    strip_display_math,
+)
 from readweb.core.models import RawLabel as L
 
 from ..adapter import image
-from ..plugin_base import (
-    BasePdfParser,
-    EngineInfo,
-    EngineUnavailable,
-    PageResult,
-    RawBlock,
-)
+from ..http_guard import UrlResolver
+from ..plugin_base import EngineInfo, RawBlock
+from .remote import RemoteError, RemoteParser, png_bytes
 
 ENDPOINT = DEFAULT_OXR_URL
 LABELS = {
@@ -38,16 +32,11 @@ LABELS = {
 }
 
 
-class OXRConfigError(Exception):
-    pass
-
-
-type RequestTarget = tuple[str, dict[str, str], dict[str, str]]
-
-
 def decode(data: dict) -> list[RawBlock]:
+    if not isinstance(data, dict) or "code" not in data:
+        raise RemoteError("Invalid OXR response")
     if data["code"] != 0:
-        raise OXRConfigError("OXR returned an unsuccessful response")
+        raise RemoteError("OXR returned an unsuccessful response", "config")
     pages = data["data"]["result"]["outputs"]["json"]["pages"]
     if len(pages) != 1:
         raise ValueError("Expected exactly one OXR page")
@@ -68,14 +57,14 @@ def decode(data: dict) -> list[RawBlock]:
             RawBlock(
                 label=label,
                 bbox=box,
-                runs=split_math(value)
+                runs=split_math(normalize_math_delimiters(value))
                 if label not in {L.PICTURE, L.FORMULA, L.TABLE, L.CODE}
                 else [],
-                latex=value.strip().removeprefix("$$").removesuffix("$$")
-                if label == L.FORMULA
-                else None,
+                latex=strip_display_math(value) if label == L.FORMULA else None,
                 code_text=value if label == L.CODE else None,
-                table_html=value
+                table_html=normalize_math_delimiters(
+                    value, convert_eq_tags=True, in_table=True
+                )
                 if label == L.TABLE and b.get("format") == "html"
                 else None,
             )
@@ -83,17 +72,17 @@ def decode(data: dict) -> list[RawBlock]:
     return result
 
 
-class OxrParser(BasePdfParser):
+class OxrParser(RemoteParser):
+    endpoint = "/parse/sync"
+
     def __init__(
         self,
         base_url: str = ENDPOINT,
         api_key: str | None = None,
         *,
-        resolve_target: Callable[[str], RequestTarget] | None = None,
+        resolve_target: UrlResolver | None = None,
     ):
-        self.base_url = base_url.rstrip("/")
-        self.api_key = api_key or "dummy"
-        self.resolve_target = resolve_target
+        super().__init__(base_url, api_key or "dummy", resolve_target)
         self.info = EngineInfo(
             name="oxr-api",
             version="1",
@@ -106,132 +95,31 @@ class OxrParser(BasePdfParser):
             privacy_notice=f"所选页面图像将发送到 {self.base_url}。免费服务可能将数据用于模型改进。",
         )
 
-    def load(self):
-        try:
-            import httpx
-        except ImportError as exc:
-            raise EngineUnavailable("请安装 remote 依赖组以使用 OXR") from exc
+    def _page(self, path, number):
+        with image(path, number) as page:
+            return png_bytes(page)
 
-        self.client = httpx.Client(
-            timeout=httpx.Timeout(90, connect=10), trust_env=False
-        )
+    def _fields(self, png):
+        return {
+            "data": {
+                "output_formats": "json",
+                "api_key": self.api_key,
+                "feature_config": '{"keep_header_footer":true}',
+            },
+            "files": {"file": ("page.png", png, "image/png")},
+        }
 
-    def close(self):
-        if hasattr(self, "client"):
-            self.client.close()
+    def _probe(self, data):
+        return isinstance(data, dict) and data.get("code") == 0
 
-    def _target(self) -> RequestTarget:
-        if not self.resolve_target:
-            return self.base_url + "/parse/sync", {}, {}
-        try:
-            return self.resolve_target(self.base_url)
-        except (OSError, ValueError) as exc:
-            raise OXRConfigError("OXR endpoint could not be validated") from exc
-
-    def _request_data(self, pdf_path: Path, page_num: int):
-        with image(pdf_path, page_num) as page, BytesIO() as buffer:
-            page.save(buffer, "PNG")
-            return {
-                "data": {
-                    "output_formats": "json",
-                    "api_key": self.api_key,
-                    "feature_config": '{"keep_header_footer":true}',
-                },
-                "files": {"file": ("page.png", buffer.getvalue(), "image/png")},
-            }
-
-    def _decoded(self, response, page_num, requested, start):
-        response.raise_for_status()
-        data = response.json()
+    def _decode(self, data):
         blocks = decode(data)
         provenance = {
             k: str(v)
             for k, v in data["data"].get("metadata", {}).items()
             if k in {"model", "version", "processing_time_ms"}
         }
-        return PageResult(
-            page_num=page_num,
-            status="ok",
+        return dict(
             blocks=blocks,
-            requested_at=requested,
-            elapsed_ms=int(1000 * (monotonic() - start)),
             provenance={"engine_version": self.info.version, **provenance},
         )
-
-    def _failed(self, exc, page_num, requested, start):
-        import httpx
-
-        kind = "fatal"
-        retry_after = None
-        if isinstance(exc, httpx.HTTPStatusError):
-            status = exc.response.status_code
-            if status == 429:
-                kind = "rate_limited"
-                value = exc.response.headers.get("Retry-After", "")
-                if value.isdecimal() and len(value) <= 10:
-                    retry_after = float(value)
-                else:
-                    try:
-                        retry_at = parsedate_to_datetime(value)
-                        retry_after = max(
-                            0.0, (retry_at - datetime.now(UTC)).total_seconds()
-                        )
-                    except (ValueError, TypeError, OverflowError):
-                        pass
-            elif status == 408 or status >= 500:
-                kind = "transient"
-            elif status in {401, 402, 403}:
-                kind = "config"
-        elif isinstance(exc, httpx.TransportError):
-            kind = "transient"
-        elif isinstance(exc, OXRConfigError):
-            kind = "config"
-        return PageResult(
-            page_num=page_num,
-            status="failed",
-            error=str(exc),
-            error_kind=kind,
-            retry_after=retry_after,
-            requested_at=requested,
-            elapsed_ms=int(1000 * (monotonic() - start)),
-        )
-
-    def parse_page(self, pdf_path: Path, page_num: int) -> PageResult:
-        start, requested = monotonic(), datetime.now(UTC)
-        try:
-            target, headers, extensions = self._target()
-            response = self.client.post(
-                target,
-                headers=headers,
-                extensions=extensions,
-                **self._request_data(pdf_path, page_num),
-            )
-            return self._decoded(response, page_num, requested, start)
-        except Exception as exc:
-            return self._failed(exc, page_num, requested, start)
-
-    async def parse_async(self, pdf_path: Path, page_num: int) -> PageResult:
-        import anyio
-
-        try:
-            import httpx
-        except ImportError as exc:
-            raise EngineUnavailable("请安装 remote 依赖组以使用 OXR") from exc
-
-        start, requested = monotonic(), datetime.now(UTC)
-        try:
-            target, headers, extensions = await anyio.to_thread.run_sync(
-                self._target, abandon_on_cancel=True
-            )
-            fields = await anyio.to_thread.run_sync(
-                self._request_data, pdf_path, page_num, abandon_on_cancel=True
-            )
-            async with httpx.AsyncClient(
-                timeout=httpx.Timeout(90, connect=10), trust_env=False
-            ) as client:
-                response = await client.post(
-                    target, headers=headers, extensions=extensions, **fields
-                )
-            return self._decoded(response, page_num, requested, start)
-        except Exception as exc:
-            return self._failed(exc, page_num, requested, start)

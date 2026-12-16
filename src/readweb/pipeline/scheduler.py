@@ -39,6 +39,8 @@ from .parse import IndexBuild, current_index_build, start_indexes
 
 log = logging.getLogger(__name__)
 
+REMOTE_LIMIT = 16
+
 type PageKey = tuple[str, str, int]
 type Rank = tuple[int, int, int]
 
@@ -145,7 +147,7 @@ class CursorScheduler:
         self.runner: asyncio.Task[None] | None = None
         self.tasks: dict[tuple[PageKey, int], asyncio.Task[None]] = {}
         self.remote_pool = ThreadPoolExecutor(
-            max_workers=8, thread_name_prefix="readweb-remote"
+            max_workers=REMOTE_LIMIT, thread_name_prefix="readweb-remote"
         )
         self.local_pool = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="readweb-local"
@@ -511,7 +513,7 @@ class CursorScheduler:
             return False
         if info.remote:
             others = [j for j in self.active.values() if j.engine.info.remote]
-            return len(others) < 8 and sum(
+            return len(others) < REMOTE_LIMIT and sum(
                 j.engine.info.namespace == info.namespace for j in others
             ) < self._capacity(info)
         return all(j.engine.info.remote for j in self.active.values())

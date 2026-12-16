@@ -10,10 +10,11 @@ from platformdirs import user_data_dir
 
 from readweb.adapters.pdf.plugin_base import EngineUnavailable
 from readweb.adapters.pdf.plugins.docling import DoclingParser
-from readweb.adapters.pdf.plugins.oxr import ENDPOINT, OxrParser
 from readweb.core.store import Store
 from readweb.pipeline.normalize import flagged
 from readweb.pipeline.parse import activate_engine, import_pdf, parse
+
+from .engines import ENGINE_NAMES, PROVIDERS
 
 
 def resolve_store_root(explicit: Path | None = None) -> Path:
@@ -95,9 +96,9 @@ def main():
     parser.add_argument("pdf", type=Path)
     parser.add_argument(
         "--engine",
-        choices=["docling-std", "docling-vlm", "oxr-api"],
+        choices=list(ENGINE_NAMES),
         required=True,
-        help="显式选择 oxr-api 会将所选页图发往第三方；本地候选需安装 local 依赖组",
+        help="选择远程引擎会将所选页图发往第三方；本地候选需安装 local 依赖组",
     )
     sel = parser.add_mutually_exclusive_group()
     sel.add_argument("--pages")
@@ -128,11 +129,8 @@ def main():
         return
     try:
         plugin = (
-            OxrParser(
-                os.environ.get("READWEB_OXR_BASE_URL", ENDPOINT),
-                os.environ.get("READWEB_OXR_API_KEY"),
-            )
-            if args.engine == "oxr-api"
+            PROVIDERS[args.engine].cli_plugin()
+            if args.engine in PROVIDERS
             else DoclingParser(args.engine)
         )
         if plugin.info.remote:

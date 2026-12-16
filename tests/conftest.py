@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import httpx
 import pytest
 from pydantic import TypeAdapter
 
@@ -39,3 +40,14 @@ def ready(library):
     _, d, m, e, p = library
     list(parse(d, m, e, p, [1, 2]))
     return library
+
+
+@pytest.fixture(autouse=True)
+def offline_http(monkeypatch):
+    """Only in-process ASGI and mock transports may handle HTTP in the test suite."""
+
+    def reject(*args, **kwargs):
+        pytest.fail("Real HTTP transport attempted during offline tests")
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", reject)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", reject)

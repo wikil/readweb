@@ -279,4 +279,4 @@ def test_corrupt_private_settings_and_secret_recover(tmp_path, monkeypatch, capl
         assert client.post("/login", json=login, headers=headers).status_code == 200
         assert client.get("/api/settings").status_code == 200
     assert "Invalid .session_secret." in caplog.text
-    assert "Using disabled OXR defaults." in caplog.text
+    assert "Remote engines disabled." in caplog.text

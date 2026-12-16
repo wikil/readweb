@@ -24,7 +24,7 @@ from readweb.core.models import RawLabel as L
 
 from .link_runs import bind_links
 
-VERSION = "8"
+VERSION = "9"
 RECALL = 0.97
 PRECISION = 0.95
 MIN_MISSING_WORDS = 8
@@ -550,6 +550,96 @@ def suppress_clipped_fragments(fragments, remaining, raw_boxes, source, page_num
     return [f for i, f in enumerate(fragments) if i not in hidden]
 
 
+def _side_by_side(a, b):
+    left, top, right, bottom = a.bbox
+    x0, y0, x1, y1 = b.bbox
+    overlap = min(bottom, y1) - max(top, y0)
+    return (right <= x0 or x1 <= left) and overlap >= 0.4 * (
+        max(bottom, y1) - min(top, y0)
+    )
+
+
+def _append_caption(target, caption):
+    if target.caption:
+        target.caption.append(m.TextRun(text=" "))
+    target.caption.extend(caption.runs)
+
+
+# Normalized page units. Allow the gap between a panel and a separate title
+# or legend, but don't pull distant captions across unrelated whitespace.
+_MAX_CAPTION_GAP = 0.08
+
+
+def _vertical_gap(caption, top, bottom):
+    return max(0.0, top - caption.bbox[3], caption.bbox[1] - bottom)
+
+
+def _assign_row(groups, row, end, targets, fallback):
+    first, last = row[0][0], row[-1][0]
+    start = first
+    while start and groups[start - 1][0] == L.CAPTION:
+        start -= 1
+    above = groups[start - 1][1] if start else None
+    below = groups[end][1] if end < len(groups) else None
+    figures = [f for _, f in row]
+    width = max(f.bbox[2] for f in figures) - min(f.bbox[0] for f in figures)
+    top = min(f.bbox[1] for f in figures)
+    bottom = max(f.bbox[3] for f in figures)
+    for i in range(start, end):
+        kind, caption = groups[i]
+        if kind != L.CAPTION or not isinstance(caption, m.ParagraphBlock):
+            continue
+        gap = _vertical_gap(caption, top, bottom)
+        # Captions between rows are visited twice. Let the nearer row decide
+        # the panel, retaining a neighboring standalone figure/table as fallback.
+        neighbor = above if i < first else below if i > last else None
+        if isinstance(neighbor, (m.FigureBlock, m.TableBlock)):
+            distance = _vertical_gap(caption, neighbor.bbox[1], neighbor.bbox[3])
+            if distance < gap or (distance == gap and i < first):
+                fallback[caption.id] = (
+                    neighbor if distance <= _MAX_CAPTION_GAP else None
+                )
+                continue
+        if gap > _MAX_CAPTION_GAP:
+            fallback[caption.id] = None
+            continue
+        x0, y0, x1, _ = caption.bbox
+        center = (x0 + x1) / 2
+        spans = [f for f in figures if x0 < f.bbox[2] and x1 > f.bbox[0]]
+        if len(spans) > 1 and y0 >= min(f.bbox[3] for f in figures):
+            targets.setdefault(caption.id, (figures[-1], True))
+        elif x1 - x0 < 0.8 * width:
+            for f in spans:
+                if f.bbox[0] <= center <= f.bbox[2]:
+                    if _vertical_gap(caption, f.bbox[1], f.bbox[3]) <= _MAX_CAPTION_GAP:
+                        targets.setdefault(caption.id, (f, False))
+                    else:
+                        fallback[caption.id] = None
+                    break
+
+
+def _panel_targets(groups):
+    """Only override adjacency when the neighboring figures form a row."""
+    targets = {}
+    fallback = {}
+    row = []
+    for i, (label, block) in enumerate(groups):
+        if label == L.CAPTION and isinstance(block, m.ParagraphBlock):
+            continue
+        figure = isinstance(block, m.FigureBlock)
+        if not figure or not all(_side_by_side(f, block) for _, f in row):
+            if len(row) > 1:
+                _assign_row(groups, row, i, targets, fallback)
+            row = []
+        if figure:
+            row.append((i, block))
+    if len(row) > 1:
+        _assign_row(groups, row, len(groups), targets, fallback)
+    for key, neighbor in fallback.items():
+        targets.setdefault(key, (neighbor, False))
+    return targets
+
+
 def normalize(
     raw: PageResult,
     info: EngineInfo,
@@ -740,6 +830,8 @@ def normalize(
             if symbols:
                 inline_regions.append((b.bbox, prose, symbols))
         groups.append((label, block))
+    panel_targets = _panel_targets(groups)
+    shared_captions = []
     # Captions can consist of consecutive panel labels and the main caption.
     i = 0
     while i < len(groups):
@@ -756,17 +848,20 @@ def normalize(
         ):
             end += 1
         neighbors = [groups[j][1] for j in (i - 1, end) if 0 <= j < len(groups)]
-        target = next(
+        adjacent = next(
             (n for n in neighbors if isinstance(n, (m.FigureBlock, m.TableBlock))), None
         )
         for _, caption in groups[i:end]:
+            target, shared = panel_targets.get(caption.id, (adjacent, False))
             if target is None:
                 out.blocks.append(caption)
+            elif shared:
+                shared_captions.append((target, caption))
             else:
-                if target.caption:
-                    target.caption.append(m.TextRun(text=" "))
-                target.caption.extend(caption.runs)
+                _append_caption(target, caption)
         i = end
+    for target, caption in shared_captions:
+        _append_caption(target, caption)
     recall = precision = None
     missing_words = max_missing_run = None
     if trusted:
