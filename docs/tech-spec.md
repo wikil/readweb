@@ -1,7 +1,9 @@
 # ReadWeb 技术栈与设计规范（Tech Stack & Design Spec）
 
-状态：v1.4 基线（随 design.md v1.4 / v1-plan.md v1.5 同步：公式渲染路线由 Task 0b 胜出方案决定、远程插件仅对实测端点声明兼容、bbox 相对最终可见原页图归一化、补齐双向边界扣留与误删检测契约；v1.3：缓存命名空间改为兼容版本、raw / slices 分层、引擎输出清洗、章节级文档身份与冻结章节、版本下限由 spike 实测锁定、深色模式裁图分类）
-关联文档：[docs/design.md](design.md) ｜ [docs/v1-plan.md](v1-plan.md)
+> **状态**：生效中（v1.4 基线）——项目技术选型、许可证合规红线与浏览器插件零冲突前端规范，持续生效（v2 增量依赖、流式导入与安全基线见 [docs/v2-plan.md](v2-plan.md)）。
+
+基线修订：v1.4 随 design.md v1.4 / v1-plan.md v1.5 同步（公式渲染路线由 Task 0b 胜出方案决定、远程插件仅对实测端点声明兼容、bbox 相对最终可见原页图归一化、补齐双向边界扣留与误删检测契约）；v1.3 缓存命名空间改为兼容版本、raw / slices 分层、引擎输出清洗、章节级文档身份与冻结章节、版本下限由 spike 实测锁定、深色模式裁图分类。
+关联文档：[docs/design.md](design.md) ｜ [docs/v1-plan.md](v1-plan.md) ｜ [docs/v2-plan.md](v2-plan.md)
 
 ---
 

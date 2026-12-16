@@ -1,8 +1,10 @@
 # ReadWeb v1 实施计划（极简端到端内核 + 关键风险排雷）
 
+> **状态**：实施中（核心 API 路径已落地并作为 v2 基线；Task 0b / 1 / 3 已完成，Task 0a / 2 / 4 未结项——本地 Docling 模型部署已延后至 v3，四篇论文公式自动评分门槛与 128 项人工签收未通过，详见 [v1 验收记录](spikes/v1-acceptance.md)）。
+
 所属纲领：[docs/design.md](design.md) ｜ 技术与视觉规范：[docs/tech-spec.md](tech-spec.md)
 阶段定位：`v1` 最小核心验证版——**先用两个限时 spike 排掉最大的两个风险（解析引擎选型、渐进插入与浏览器插件的配合），再跑通 “PDF → RawBlock → 核心归一化与完整性校验 → Slice 缓存 → 章节连续网页 → 插件无损伴读” 全链路**。
-状态：API 路径已实施并完成四篇论文实测，本地模型部署暂缓；质量门槛尚未通过。见 [v1 验收记录](spikes/v1-acceptance.md)。修订历史（v1.5 修订：修正双栏验收样本并区分异常检测能力与可读质量门槛、让 0a/0b spike 结论真正决定后续实现、`textlayer.json` 作为文本层状态唯一真相源并明确与 Slice/TTFR 时序、补齐首尾段对称释放契约并统一表格为浮动体、bbox 参照最终可见原页图并加旋转/CropBox 回归测试；v1.4：随 design.md v1.3 同步；v1.3：纳入 OXR API 候选）
+修订历史：v1.5 修正双栏验收样本并区分异常检测能力与可读质量门槛、让 0a/0b spike 结论真正决定后续实现、`textlayer.json` 作为文本层状态唯一真相源并明确与 Slice/TTFR 时序、补齐首尾段对称释放契约并统一表格为浮动体、bbox 参照最终可见原页图并加旋转/CropBox 回归测试；v1.4 随 design.md v1.3 同步；v1.3 纳入 OXR API 候选。
 
 ---
 
