@@ -7,9 +7,18 @@
   <button type="button" data-dialog="parse-dialog">解析选项</button>
   <a href="/#settings">引擎设置</a>
 </div>
-<div id="reader-notice" class="reader-notice notranslate" translate="no" role="status" hidden><span></span> <a href="/#settings" hidden>设置</a><button type="button" hidden></button></div>
+<div id="reader-notice" lang="zh-CN" class="reader-notice notranslate" translate="no" role="status" hidden><span></span> <a href="/#settings" hidden>设置</a><button type="button" hidden></button></div>
 {% endif %}
-<main><nav class="contents" lang="zh-CN" translate="no"><details><summary>目录</summary><ul>{% for c in meta.chapters %}<li><a href="/read/{{ meta.doc_id }}/{{ c.slug }}"{% if c==chapter %} aria-current="page"{% endif %}>{{ c.title }}</a></li>{% endfor %}{% for title,anchor in navigation %}<li><a href="#{{ anchor }}">{{ title }}</a></li>{% endfor %}</ul></details></nav>
+<main>{% if workbench %}<div class="chapter-heading">
+  {% if chapter.kind == "chapter" %}
+  <p class="chapter-title">{{ chapter.title }}</p>
+  {% else %}
+  <p class="chapter-title notranslate" lang="zh-CN" translate="no">{{ chapter.title }}</p>
+  {% endif %}
+  {% if has_pending and language and not language.lower().startswith("zh") %}
+  <small lang="zh-CN" translate="no" class="notranslate">若未自动翻译，请在正文出现后从浏览器或扩展工具栏启动翻译。</small>
+  {% endif %}
+</div>{% endif %}<nav class="contents" lang="zh-CN" translate="no"><details><summary>目录</summary><ul>{% for c in meta.chapters %}<li><a href="/read/{{ meta.doc_id }}/{{ c.slug }}"{% if c==chapter %} aria-current="page"{% endif %}>{{ c.title }}</a></li>{% endfor %}{% for title,anchor in navigation %}<li><a href="#{{ anchor }}">{{ title }}</a></li>{% endfor %}</ul></details></nav>
 <article{% if workbench %} data-doc="{{ meta.doc_id }}" data-chapter="{{ chapter.slug }}" data-render-gen="{{ state.render_gen }}" data-progress='{{ progress_json|tojson }}' data-page-labels='{{ meta.pages[chapter.start_page-1:chapter.end_page]|map(attribute="label")|list|tojson }}' data-start-page="{{ chapter.start_page }}"{% endif %}>{% for item in items %}{{ item }}{% endfor %}</article></main>
 <dialog id="original-dialog" lang="zh-CN" translate="no" aria-label="原页对照"><form method="dialog"><button>关闭</button></form><div class="original"><img alt="原页"><span hidden></span></div></dialog>
 {% if workbench %}

@@ -577,3 +577,62 @@ def test_score_formulas_normalization():
     assert tokens(r"lrate = \dmodel^{-0.5}", {"dmodel": r"d_{\text{model}}"}) == tokens(
         r"lrate = d_{model}^{-0.5}"
     )
+
+
+@pytest.mark.parametrize(
+    "kind,title",
+    [
+        ("chapter", "First"),
+        ("full", "全文"),
+        ("pages", "第 1–2 页"),
+        ("frontmatter", "前置页"),
+    ],
+)
+def test_chapter_label_uses_the_correct_language_without_adding_a_heading(
+    library, kind, title
+):
+    from readweb.renderer.render import chapter_html
+
+    _, directory, meta, _, _ = library
+    chapter = meta.chapters[0].model_copy(update={"kind": kind, "title": title})
+    meta.chapter_languages[chapter.slug] = "en"
+    html = chapter_html(directory, meta, chapter, workbench=True)
+    doc = BeautifulSoup(html, "html5lib")
+    label = doc.select_one(".chapter-heading > p.chapter-title")
+    assert label and label.text == title and not doc.select_one(".chapter-heading h1")
+    if kind == "chapter":
+        assert doc.html["lang"] == "en"
+        assert not label.has_attr("lang") and not label.has_attr("translate")
+        assert "notranslate" not in label["class"]
+    else:
+        assert label["lang"] == "zh-CN" and label["translate"] == "no"
+        assert "notranslate" in label["class"]
+
+
+@pytest.mark.parametrize(
+    "language,show_hint", [("en", True), ("zh", False), ("ZH-Hant", False)]
+)
+def test_translation_hint_only_for_non_chinese_pending_chapters(
+    library, language, show_hint
+):
+    from readweb.renderer.render import chapter_html
+
+    _, directory, meta, engine, plugin = library
+    chapter = meta.chapters[0]
+    meta.chapter_languages[chapter.slug] = language
+
+    def render():
+        html = chapter_html(directory, meta, chapter, workbench=True)
+        return BeautifulSoup(html, "html5lib")
+
+    cold = render()
+    assert cold.select_one("article [data-slot]")
+    hint = cold.select_one(".chapter-heading small")
+    assert bool(hint) == show_hint
+    if hint:
+        assert hint["lang"] == "zh-CN" and hint["translate"] == "no"
+        assert "notranslate" in hint["class"]
+    list(parse(directory, meta, engine, plugin, [1, 2]))
+    warm = render()
+    assert not warm.select_one("article [data-slot]")
+    assert not warm.select_one(".chapter-heading small")

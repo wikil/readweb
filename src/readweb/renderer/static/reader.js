@@ -1,3 +1,4 @@
+import { anchors, envelopes, viewportPage } from "./reader_pages.mjs";
 import { reconnectDelay, terminalEventStreamStatus } from "./reader_connection.mjs";
 
 const dialog = document.querySelector("#original-dialog");
@@ -50,27 +51,22 @@ function startReader(article) {
 
   const top = (node) => node.getBoundingClientRect().top;
   const clamp = (value) => Math.min(1, Math.max(0, value));
-  const anchors = () => [...article.querySelectorAll('[id^="page-"]')]
-    .filter((node) => /^page-\d+$/.test(node.id));
   const stages = () => [...article.children].filter((node) => node.matches("section[data-slot]"));
-  function envelopes() {
-    const markers = anchors();
-    return markers.map((node, i) => {
-      const start = top(node);
-      const end = i + 1 < markers.length ? top(markers[i + 1]) : article.getBoundingClientRect().bottom;
-      return { page: Number(node.id.slice(5)), start, end: Math.max(start + 1, end) };
-    });
-  }
 
-  function viewportPage() {
-    const ranges = envelopes();
-    const overlap = (r) => Math.max(0, Math.min(innerHeight, r.end) - Math.max(0, r.start));
-    let result = ranges[0];
-    for (const r of ranges) {
-      if (overlap(r) > overlap(result)) result = r;
-    }
-    return result && { page: result.page, page_offset: clamp(-result.start / (result.end - result.start)) };
+  // Native fragment navigation selects the first ID, even inside a translation.
+  function correctFragment() {
+    const page = location.hash.match(/^#page-(\d+)$/);
+    if (!page) return;
+    const node = anchors(article).get(Number(page[1]));
+    if (node && document.getElementById(node.id) !== node) node.scrollIntoView();
   }
+  addEventListener("hashchange", correctFragment);
+  // Activating the same fragment again does not fire hashchange.
+  document.addEventListener("click", (event) => {
+    if (!event.defaultPrevented && event.target.closest("a[href]")?.href === location.href) {
+      requestAnimationFrame(correctFragment);
+    }
+  });
 
   function post(path, data, keepalive = false) {
     return fetch(base + path, {
@@ -80,7 +76,7 @@ function startReader(article) {
   }
 
   function capture() {
-    current = viewportPage();
+    current = viewportPage(article);
     if (!current) return;
     const label = labels[current.page - first];
     output.textContent = label && label !== String(current.page)
@@ -184,8 +180,12 @@ function startReader(article) {
         return;
       }
       if (language && !document.documentElement.lang) document.documentElement.lang = language;
-      if (engineError) {
-        const failed = Object.keys(pages).filter((page) => pages[page] === "engine_config_error");
+      const states = Object.values(pages);
+      const transient = states.includes("transient_failed") &&
+        !states.includes("engine_settings_changed") && !states.includes("engine_unavailable");
+      if (engineError || transient) {
+        const kind = engineError ? "engine_config_error" : "transient_failed";
+        const failed = Object.keys(pages).filter((page) => pages[page] === kind);
         const retry = async () => {
           noticeButton.disabled = true;
           try {
@@ -206,20 +206,13 @@ function startReader(article) {
             noticeButton.disabled = false;
           }
         };
-        noticeFor(engineError, "重试", retry, true);
-      } else if (Object.values(pages).includes("engine_settings_changed")) {
+        noticeFor(engineError || "网络或服务繁忙，自动重试已结束。", "重试", retry, !!engineError);
+      } else if (states.includes("engine_settings_changed")) {
         noticeFor("引擎设置已更改，请重新提交待处理的解析任务。", "解析选项",
           () => document.querySelector("#parse-dialog").showModal());
-      } else if (Object.values(pages).includes("engine_unavailable")) {
+      } else if (states.includes("engine_unavailable")) {
         noticeFor("解析引擎不可用，请安装对应依赖或检查引擎设置。", "设置", () => location.assign("/#settings"));
-      } else if (Object.values(pages).includes("transient_failed")) {
-        noticeFor("网络或服务繁忙，可点击重试", "重试", () => {
-          const pagesToRetry = Object.entries(pages).filter(([, state]) => state === "transient_failed");
-          Promise.all(pagesToRetry.map(([page]) => post("/reparse", {
-            chapter_slug: slug, page: Number(page), action: "retry",
-          }))).then(() => noticeFor("正在重试")).catch(() => {});
-        });
-      } else if (Object.values(pages).includes("fatal_failed")) {
+      } else if (states.includes("fatal_failed")) {
         noticeFor("重试失败，已保留上次的解析结果。");
       } else if (!enabled && stages().length) {
         noticeFor("启用解析引擎后可解锁正文。", "设置", () => location.assign("/#settings"));
@@ -261,7 +254,7 @@ function startReader(article) {
     if (!queue.length || paused) return;
     const scheduled = queue;
     queue = [];
-    const viewport = envelopes().find((range) => range.start <= 0 && range.end > 0);
+    const viewport = envelopes(article).find((range) => range.start <= 0 && range.end > 0);
     const proportion = viewport && clamp(-viewport.start / (viewport.end - viewport.start));
     const children = [...article.children];
     const anchor = children.find((node) => {
@@ -291,7 +284,7 @@ function startReader(article) {
     if (anchor?.isConnected) {
       delta = top(anchor) - before;
     } else if (viewport) {
-      const after = envelopes().find((range) => range.page === viewport.page);
+      const after = envelopes(article).find((range) => range.page === viewport.page);
       if (after) delta = after.start + proportion * (after.end - after.start);
     }
     if (Math.abs(delta) > 0.5) window.scrollBy({ top: delta, behavior: "instant" });
@@ -306,7 +299,7 @@ function startReader(article) {
       ? local : server;
     const hashPage = Number(location.hash.match(/^#page-(\d+)$/)?.[1] || 0);
     if (saved && (hashPage === saved.page || (!location.hash && saved.chapter_slug === slug))) {
-      const range = envelopes().find((r) => r.page === saved.page);
+      const range = envelopes(article).find((r) => r.page === saved.page);
       if (range) {
         window.scrollBy({ top: range.start + clamp(saved.page_offset) * (range.end - range.start), behavior: "instant" });
       } else if (!hashPage) {
@@ -347,6 +340,7 @@ function startReader(article) {
       if (candidates.length === 1) {
         document.querySelector("#jump-dialog").close();
         location.assign(candidates[0].url);
+        requestAnimationFrame(correctFragment);
       } else if (!candidates.length) {
         results.textContent = "没有匹配的页码";
       } else {
@@ -384,6 +378,7 @@ function startReader(article) {
     }
   });
   requestAnimationFrame(() => {
+    correctFragment();
     if (restore()) return;
     update();
     connect();

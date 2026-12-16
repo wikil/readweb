@@ -49,6 +49,7 @@ header a:first-child {
   color: var(--ink);
 }
 .listing,
+.chapter-heading,
 .contents,
 article {
   width: min(calc(100% - 3rem), 66ch);
@@ -87,6 +88,19 @@ h6 {
 }
 h1 {
   font-size: 2.3em;
+}
+.chapter-heading {
+  padding-top: 1.5rem;
+}
+.chapter-heading:not(:has(~ article > section[data-slot])) small {
+  display: none;
+}
+.chapter-title {
+  font: 700 1.5rem/1.22 var(--serif);
+  margin: 0 0 0.25rem;
+}
+.chapter-heading + .contents {
+  padding: 0.75rem 0 1.5rem;
 }
 .contents {
   font-size: 0.95rem;
@@ -304,6 +318,7 @@ dialog button {
     display: block;
   }
   .listing,
+  .chapter-heading,
   .contents,
   article {
     width: calc(100% - 2.25rem);

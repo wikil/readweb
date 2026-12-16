@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
+from random import uniform
 from tempfile import TemporaryDirectory
 from threading import RLock
 from time import monotonic
@@ -64,6 +65,7 @@ class Job:
     owners: dict[str, Rank] = field(default_factory=dict[str, Rank])
     pinned: Rank | None = None
     attempts: int = 0
+    rate_limits: int = 0
     due: float = 0
 
     @property
@@ -76,6 +78,12 @@ class Job:
         if self.pinned is not None:
             values.append(self.pinned)
         return min(values, default=(9, 0, 0))
+
+
+@dataclass
+class Recovery:
+    capacity: int = 1
+    successes: int = 0
 
 
 @dataclass(frozen=True)
@@ -122,6 +130,7 @@ class CursorScheduler:
         self.pending: dict[PageKey, Job] = {}
         self.active: dict[tuple[PageKey, int], Job] = {}
         self.status: dict[PageKey, str] = {}
+        self.recovery: dict[str, Recovery] = {}
         self.cooldown: dict[str, float] = {}
         self.engine_config_errors: dict[str, float] = {}
         self.remote_capacity: dict[str, int] = {}
@@ -443,6 +452,59 @@ class CursorScheduler:
             from_thread.run_sync(apply)
         return state
 
+    def _capacity(self, info: EngineInfo) -> int:
+        limit = self.remote_capacity.get(info.namespace, info.max_concurrency)
+        recovery = self.recovery.get(info.namespace)
+        return min(limit, recovery.capacity) if recovery else limit
+
+    def _backoff(self, job: Job, raw: PageResult) -> None:
+        ns = job.engine.info.namespace
+        # An untrusted Retry-After must not stall every book on this engine indefinitely.
+        retry_after = raw.retry_after
+        if retry_after is not None:
+            retry_after = min(300.0, max(0.0, retry_after))
+        if raw.error_kind == "rate_limited":
+            job.rate_limits += 1
+            retry = job.rate_limits <= 4
+            # Default 5, 10, 20, 40 s plus jitter. Keep the injected test clock scale.
+            delay = self.retry_delay * 10 * 2 ** min(job.rate_limits - 1, 3)
+            delay = retry_after if retry_after is not None else delay * uniform(1, 1.25)
+            if job.engine.info.remote:
+                self.recovery[ns] = Recovery()
+        else:
+            job.attempts += 1
+            retry = job.attempts <= 2
+            delay = max(self.retry_delay * 2 ** (job.attempts - 1), retry_after or 0)
+        job.due = monotonic() + delay
+        self.cooldown[ns] = max(self.cooldown.get(ns, 0), job.due)
+        # A preempted request still informs the engine, but must not block a revisit.
+        if not job.owners and job.pinned is None:
+            return
+        if retry:
+            self.pending[job.key] = job
+        else:
+            self.status[job.key] = "transient_failed"
+
+    def _record_response(
+        self, info: EngineInfo, raw: PageResult, started: float
+    ) -> None:
+        ns = info.namespace
+        recovery = self.recovery.get(ns)
+        if not recovery:
+            return
+        if raw.status != "ok":
+            recovery.successes = 0
+        elif started >= self.cooldown.get(ns, 0):
+            # Only fresh requests dispatched after the engine cooldown count.
+            recovery.successes += 1
+            if recovery.successes >= 4:
+                recovery.successes = 0
+                recovery.capacity += 1
+                if recovery.capacity >= self.remote_capacity.get(
+                    ns, info.max_concurrency
+                ):
+                    del self.recovery[ns]
+
     def _eligible(self, job: Job, now: float) -> bool:
         info = job.engine.info
         if self._due(job) > now:
@@ -451,7 +513,7 @@ class CursorScheduler:
             others = [j for j in self.active.values() if j.engine.info.remote]
             return len(others) < 8 and sum(
                 j.engine.info.namespace == info.namespace for j in others
-            ) < self.remote_capacity.get(info.namespace, info.max_concurrency)
+            ) < self._capacity(info)
         return all(j.engine.info.remote for j in self.active.values())
 
     def _due(self, job: Job) -> float:
@@ -493,6 +555,7 @@ class CursorScheduler:
         )
 
     async def _execute(self, job: Job) -> None:
+        started = monotonic()
         remote = job.engine.info.remote
         pool = self.remote_pool if remote else self.local_pool
         if not remote and self.local_idle:
@@ -525,6 +588,8 @@ class CursorScheduler:
                 )
             if not self._still_current(job):
                 return
+            if result.raw:
+                self._record_response(job.engine.info, result.raw, started)
             if result.raw and result.raw.error_kind == "config":
                 ns = job.engine.info.namespace
                 self.engine_config_errors[ns] = monotonic() + 30
@@ -532,18 +597,7 @@ class CursorScheduler:
                 for doc_id in self.watchers:
                     self.notify(doc_id)
             elif result.raw and result.raw.error_kind in {"transient", "rate_limited"}:
-                job.attempts += 1
-                delay = max(
-                    self.retry_delay * 2 ** (job.attempts - 1),
-                    result.raw.retry_after or 0,
-                )
-                job.due = monotonic() + delay
-                ns = job.engine.info.namespace
-                self.cooldown[ns] = max(self.cooldown.get(ns, 0), job.due)
-                if job.attempts <= 2 and (job.owners or job.pinned is not None):
-                    self.pending[job.key] = job
-                else:
-                    self.status[job.key] = "transient_failed"
+                self._backoff(job, result.raw)
             elif result.state:
                 self.status[job.key] = result.state
             elif (
@@ -558,7 +612,7 @@ class CursorScheduler:
                 self.status[job.key] = "engine_unavailable"
         except Exception:
             log.exception("Page job failed for %s page %d", job.meta.doc_id, job.page)
-            if self._still_current(job):
+            if self._still_current(job) and (job.owners or job.pinned is not None):
                 self.status[job.key] = "transient_failed"
 
     def _finished(self, job: Job, _task: asyncio.Task[None]) -> None:
@@ -637,7 +691,7 @@ class CursorScheduler:
         if raw.error_kind in NONTERMINAL_ERRORS:
             return Outcome(raw)
         if job.force and previous and raw.status == "failed":
-            return Outcome(state="fatal_failed")
+            return Outcome(raw, state="fatal_failed")
         result = norm.normalize(
             raw,
             job.engine.info,
@@ -650,7 +704,7 @@ class CursorScheduler:
         committed = self._commit(
             job, engine_dir, index, raw, result, name, not previous or job.force
         )
-        return Outcome(committed=committed)
+        return Outcome(raw if not previous or job.force else None, committed=committed)
 
     def _commit(
         self,
@@ -766,6 +820,7 @@ class CursorScheduler:
         discarded: set[PageKey] = set()
         self.clear_engine_config_error(namespace)
         self.cooldown.pop(namespace, None)
+        self.recovery.pop(namespace, None)
         with self.guard:
             for job in [*self.pending.values(), *self.active.values()]:
                 if job.engine.info.remote and job.engine.info.namespace == namespace:

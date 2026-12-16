@@ -1,5 +1,6 @@
 import asyncio
 import os
+import re
 import shutil
 import subprocess
 from contextlib import contextmanager
@@ -619,13 +620,38 @@ def test_container_build_omits_uv_cache_and_excludes_secret_and_pdf_context():
     )
 
 
-def test_plan_marks_track_a_complete_and_track_b_pending_in_chrome():
-    root = Path(__file__).resolve().parents[1]
-    text = (root / "docs/v2-plan.md").read_text()
-    for number in range(1, 5):
-        assert f"[x] **Task {number}（" in text
-    assert "[ ] **Task 5：" in text
-    assert "Track A 已完成" in text
-    assert "**轨道 B：" in text
-    assert "Chrome 为浏览器验收环境" in text
-    assert "Safari" not in text
+def test_v2_closeout_records_completed_tasks_and_external_limits():
+    docs = Path(__file__).resolve().parents[1] / "docs"
+    plan = (docs / "v2-plan.md").read_text()
+    acceptance = (docs / "spikes/v2-acceptance.md").read_text()
+    design = (docs / "design.md").read_text()
+
+    def status(document):
+        title, banner, *_ = (
+            line.strip() for line in document.splitlines() if line.strip()
+        )
+        assert title.startswith("# ")
+        assert banner.startswith("> **状态**：")
+        return banner.removeprefix("> **状态**：").strip()
+
+    assert status(design).startswith("生效中")
+    completed = re.findall(r"^- \[x\] \*\*Task (\d+)\b", plan, re.MULTILINE)
+    assert completed == ["1", "2", "3", "4", "5"]
+    for document in (plan, acceptance):
+        assert status(document).startswith("已完成")
+        boundary = re.search(
+            r"^#{2,} [^\n]*外部边界[^\n]*\n(.*?)(?=^#{2,} |\Z)",
+            document,
+            re.MULTILINE | re.DOTALL,
+        )
+        assert boundary
+        details = boundary.group(1)
+        for topic in (
+            "OXR",
+            "TTFR",
+            "429",
+            "沉浸式翻译",
+            "Chrome",
+            "Translation Timeout",
+        ):
+            assert topic in details

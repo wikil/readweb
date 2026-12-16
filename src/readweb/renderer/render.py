@@ -342,6 +342,7 @@ def chapter_html(
         meta=meta,
         chapter=chapter,
         items=map(render, items),
+        has_pending=any(isinstance(item, SegmentSlot) for item in items),
         language=language_for_chapter(meta, chapter.slug, index),
         navigation=navigation,
         engines=engines,

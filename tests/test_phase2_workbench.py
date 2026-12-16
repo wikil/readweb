@@ -8,6 +8,7 @@ from threading import Event
 from urllib.parse import urlencode
 
 import httpx
+import pytest
 from conftest import FIXTURES
 from fastapi.testclient import TestClient
 from phase2_replay import Replay, result
@@ -397,16 +398,19 @@ def test_force_supersedes_inflight_and_delete_leaves_no_orphan(tmp_path):
         delete_release.set()
 
 
-def test_transient_failure_holds_and_reconnect_catches_both_cold_pages(tmp_path):
+@pytest.mark.parametrize("kind, attempts", [("transient", 3), ("rate_limited", 5)])
+def test_transient_failure_holds_and_reconnect_catches_both_cold_pages(
+    tmp_path, kind, attempts
+):
     def respond(_, page, attempt):
-        if page == 2 and attempt <= 3:
-            return result(page, "", "transient")
+        if page == 2 and attempt <= attempts:
+            return result(page, "", kind)
         return result(page, "An ex-" if page == 1 else "ample ends.")
 
     replay = Replay(respond, network_pool=True, concurrency=2)
 
     async def run():
-        app = create_app(tmp_path, resolve_engine=replay.resolve, retry_delay=0.01)
+        app = create_app(tmp_path, resolve_engine=replay.resolve, retry_delay=0.001)
         async with (
             app.router.lifespan_context(app),
             httpx.AsyncClient(
@@ -432,7 +436,19 @@ def test_transient_failure_holds_and_reconnect_catches_both_cold_pages(tmp_path)
             await feed.next(
                 "status", lambda data: data["pages"].get("2") == "transient_failed"
             )
-            assert replay.calls[2] == 3
+            # Scrolling back must not silently spend a new retry budget.
+            for page in [2, 1]:
+                response = await client.post(
+                    base + "/cursor",
+                    headers=ORIGIN,
+                    json={"client_id": "tab", "page": page, "chapter_slug": "full"},
+                )
+                response.raise_for_status()
+            scheduler = app.state.scheduler
+            key = did, replay.info.namespace, 2
+            assert key not in scheduler.pending
+            assert scheduler.status[key] == "transient_failed"
+            assert replay.calls[2] == attempts
             assert (
                 not (path / "raw/p0002.json").exists()
                 and not (path / "slices/p0002.json").exists()
@@ -737,3 +753,143 @@ def test_cursor_disconnect_expires_only_unstarted_cursor_jobs(tmp_path):
         asyncio.run(run())
     finally:
         release.set()
+
+
+def test_engine_rate_limit_cooldown_and_additive_recovery(tmp_path, monkeypatch):
+    from readweb.pipeline import scheduler
+
+    replay = Replay(network_pool=True, concurrency=4)
+    queue = scheduler.CursorScheduler(tmp_path, replay.resolve)
+    info = replay.info
+    other = info.model_copy(update={"name": "other"})
+    ns = info.namespace
+    monkeypatch.setattr(scheduler, "monotonic", lambda: 100.0)
+    meta = DocumentMeta.model_construct(doc_id="a")
+    job = scheduler.Job(
+        tmp_path, meta, replay.resolve(tmp_path), 1, 0, pinned=(0, 0, 0)
+    )
+    sibling = scheduler.Job(tmp_path, meta, replay.resolve(tmp_path), 2, 0)
+    limited = result(1, "", "rate_limited")
+    success = result(1, "Success.")
+    for base in [5, 10, 20, 40]:
+        queue._backoff(job, limited)
+        assert 100 + base <= job.due <= 100 + base * 1.25
+        assert queue.pending.pop(job.key) is job
+        assert queue._due(sibling) == job.due
+    queue._backoff(sibling, limited.model_copy(update={"retry_after": 3}))
+    assert sibling.key not in queue.status and sibling.key not in queue.pending
+    assert sibling.due == 103 and queue._due(sibling) == job.due
+    assert not queue._eligible(sibling, job.due - 0.01)
+    assert queue._capacity(other) == 4
+    assert queue._capacity(info) == 1
+    queue.active[job.key, 0] = job
+    assert not queue._eligible(sibling, job.due)
+    for _ in range(4):
+        queue._record_response(info, success, 99)
+    assert queue.recovery[ns].successes == 0
+    queue._record_response(info, success, job.due)
+    queue._record_response(info, result(2, "", "transient"), job.due)
+    assert queue.recovery[ns].successes == 0
+    for expected in (2, 3, 4):
+        for _ in range(3):
+            queue._record_response(info, success, job.due)
+            assert queue._capacity(info) == expected - 1
+        queue._record_response(info, success, job.due)
+        assert queue._capacity(info) == expected
+        assert queue._eligible(sibling, job.due)
+    assert ns not in queue.recovery
+    queue.active.clear()
+    queue._backoff(job, limited.model_copy(update={"retry_after": 90}))
+    assert queue._capacity(info) == 1 and queue._due(sibling) == 190
+    queue.set_remote_capacity(ns, 2)
+    for _ in range(8):
+        queue._record_response(info, success, 190)
+    assert queue._capacity(info) == 2
+    queue.revoke_remote_jobs(ns)
+    assert ns not in queue.recovery and ns not in queue.cooldown
+    asyncio.run(queue.shutdown())
+
+
+@pytest.mark.parametrize("kind", ["transient", "rate_limited"])
+def test_preempted_request_can_be_dispatched_again_on_return(tmp_path, kind):
+    writer = PdfWriter()
+    for _ in range(8):
+        text_page(writer, [line(48, 710, "A new page.")])
+    source = tmp_path / "jump.pdf"
+    writer.write(source)
+    started, release = Event(), Event()
+
+    def respond(_, page, attempt):
+        if page == 1 and attempt == 1:
+            started.set()
+            assert release.wait(5)
+            return result(page, "", kind)
+        return result(page, "A new page.")
+
+    replay = Replay(respond, network_pool=True)
+
+    async def run():
+        root = tmp_path / "store"
+        app = create_app(root, resolve_engine=replay.resolve, retry_delay=0.001)
+        scheduler = app.state.scheduler
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app), base_url="http://localhost"
+            ) as client,
+        ):
+            did = await upload(client, source)
+            ns = replay.info.namespace
+            key = did, ns, 1
+            engine = root / did / "engines" / ns
+
+            async def move(page):
+                response = await client.post(
+                    f"/api/docs/{did}/cursor",
+                    headers=ORIGIN,
+                    json={"chapter_slug": "full", "page": page, "client_id": "tab"},
+                )
+                response.raise_for_status()
+
+            await move(1)
+            await eventually(started.is_set)
+            await move(8)
+            assert not scheduler.active[key, 0].owners
+            release.set()
+            await eventually(lambda: (key, 0) not in scheduler.active)
+            assert ns in scheduler.cooldown
+            assert key not in scheduler.status and key not in scheduler.pending
+            assert replay.calls[1] == 1
+            assert not (engine / "raw/p0001.json").exists()
+            assert not (engine / "slices/p0001.json").exists()
+            await move(1)
+            await eventually((engine / "slices/p0001.json").is_file)
+            assert replay.calls[1] == 2 and key not in scheduler.status
+
+    try:
+        asyncio.run(run())
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize("kind", ["transient", "rate_limited"])
+@pytest.mark.parametrize("seconds,expected", [(90, 90), (300, 300), (9999999999, 300)])
+def test_retry_after_is_bounded_for_the_whole_engine(
+    tmp_path, monkeypatch, kind, seconds, expected
+):
+    from readweb.pipeline import scheduler
+
+    replay = Replay(network_pool=True, concurrency=2)
+    queue = scheduler.CursorScheduler(tmp_path, replay.resolve)
+    monkeypatch.setattr(scheduler, "monotonic", lambda: 100.0)
+    meta = DocumentMeta.model_construct(doc_id="a")
+    job = scheduler.Job(
+        tmp_path, meta, replay.resolve(tmp_path), 1, 0, pinned=(0, 0, 0)
+    )
+    sibling = scheduler.Job(tmp_path, meta, replay.resolve(tmp_path), 2, 0)
+    queue._backoff(job, result(1, "", kind).model_copy(update={"retry_after": seconds}))
+    assert queue.pending[job.key] is job
+    assert job.due == queue._due(sibling) == 100 + expected
+    assert not queue._eligible(sibling, job.due - 0.01)
+    assert queue._eligible(sibling, job.due)
+    asyncio.run(queue.shutdown())

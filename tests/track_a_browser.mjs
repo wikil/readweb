@@ -189,6 +189,66 @@ async function run() {
 
   await until(() => page.evaluate(`Boolean(document.querySelector('article a#page-${target}'))`),
     "jump target finalized");
+  const clones = await page.evaluate(`(async () => {
+    const { anchors, envelopes, viewportPage } = await import("/static/reader_pages.mjs");
+    const article = document.querySelector("article");
+    const original = article.querySelector("a#page-${target}");
+    const snapshot = () => ({ ranges: envelopes(article), current: viewportPage(article) });
+    const before = snapshot();
+    // The synthetic target shrinks to one paragraph, so a neighbor may dominate.
+    const visible = before.ranges.map(({page, start, end}) => ({
+      page, pixels: Math.max(0, Math.min(innerHeight, end) - Math.max(0, start)),
+    })).sort((a,b) => b.pixels - a.pixels);
+    const wrapper = document.createElement("span");
+    wrapper.className = "immersive-translate-target-wrapper";
+    wrapper.style.cssText = "position:fixed;top:75vh";
+    wrapper.append(original.cloneNode(true));
+    const extra = original.cloneNode(true);
+    extra.style.cssText = "position:fixed;top:90vh";
+    article.prepend(wrapper);
+    article.append(extra);
+    const link = document.createElement("a");
+    link.href = "#page-${target}";
+    document.body.append(link);
+    try {
+      const after = snapshot();
+      const nextFrame = () => new Promise(resolve => requestAnimationFrame(resolve));
+      const displace = () => {
+        window.scrollBy({ top: 350, behavior: "instant" });
+        return original.getBoundingClientRect().top;
+      };
+      const beforeHash = displace();
+      const changed = new Promise(resolve => addEventListener("hashchange", resolve, { once: true }));
+      location.hash = link.hash;
+      await changed;
+      await nextFrame();
+      const afterHash = original.getBoundingClientRect().top;
+      const beforeRepeat = displace();
+      link.click();
+      await nextFrame();
+      await nextFrame();
+      return {
+        beforeHash, afterHash, beforeRepeat, afterRepeat: original.getBoundingClientRect().top,
+        hash: location.hash,
+        duplicateFirst: document.getElementById(original.id) !== original,
+        selectedOriginal: anchors(article).get(${target}) === original,
+        unchanged: JSON.stringify(before) === JSON.stringify(after),
+        count: after.ranges.length, page: after.current.page, dominant: visible[0],
+      };
+    } finally {
+      link.remove();
+      wrapper.remove();
+      extra.remove();
+    }
+  })()`);
+  console.log("translation_clones=" + JSON.stringify(clones));
+  assert.ok(clones.duplicateFirst && clones.selectedOriginal && clones.unchanged);
+  assert.equal(clones.hash, "#page-" + target);
+  assert.ok(clones.beforeHash < -100 && clones.beforeRepeat < -100);
+  assert.ok(Math.abs(clones.afterHash) < 2 && Math.abs(clones.afterRepeat) < 2);
+  assert.ok(clones.dominant.pixels > 0);
+  assert.equal(clones.page, clones.dominant.page);
+  assert.equal(clones.count, chapter.end_page - chapter.start_page + 1);
   const restorePage = target + 10;
   await page.evaluate(`window.scrollBy({top:document.getElementById('page-${restorePage}').getBoundingClientRect().top + 18,behavior:'instant'})`);
   const storage = JSON.stringify("readweb-progress:" + docId);
@@ -209,6 +269,18 @@ async function run() {
   const afterClose = await resumed.evaluate(`document.getElementById('page-${saved.page}').getBoundingClientRect().top`);
   const restoreError = Math.abs(afterClose - beforeClose.top);
   console.log(`progress_page=${saved.page} progress_restore_error_px=${restoreError.toFixed(2)} viewport_px=${beforeClose.view} external_browser_requests=${page.outbound.length + resumed.outbound.length}`);
+  for (const width of [640, 390]) {
+    await resumed.command("Emulation.setDeviceMetricsOverride", {
+      width, height: 844, deviceScaleFactor: 1, mobile: true,
+    });
+    const edges = await resumed.evaluate(`[".chapter-heading", ".contents", "article"].map(selector => {
+      const { left, right } = document.querySelector(selector).getBoundingClientRect();
+      return [left, right];
+    })`);
+    console.log("mobile_width=" + width + " heading_nav_article=" + JSON.stringify(edges));
+    assert.deepEqual(edges[0], edges[1]);
+    assert.deepEqual(edges[0], edges[2]);
+  }
   resumed.socket.close();
   assert.ok(toc < 2000 && image < 500 && indexing);
   assert.ok(oldWindow.length === 0);
