@@ -55,15 +55,41 @@ if (zone) {
     });
   }
 
-  for (const button of document.querySelectorAll(".delete-book")) {
-    button.addEventListener("click", async () => {
-      if (!confirm("删除此文档及其本地解析结果？")) return;
+  for (const field of document.querySelectorAll(".notes-import input")) {
+    field.onchange = async () => {
       try {
-        await json("/api/docs/" + button.dataset.doc, { method: "DELETE" });
-        button.closest("li").remove();
+        const { importAnnotations } = await import("./annotation_import.mjs");
+        status.textContent = await importAnnotations(field.dataset.doc, field.files[0]) || "";
       } catch (error) {
         status.textContent = error.message;
-      }
+      } finally { field.value = ""; }
+    };
+  }
+
+  const warning = document.querySelector("#delete-dialog");
+  for (const button of document.querySelectorAll(".delete-book")) {
+    button.addEventListener("click", async () => {
+      const url = "/api/docs/" + button.dataset.doc;
+      try {
+        const { total } = await json(url + "/annotations");
+        if (warning.open) return;
+        warning.querySelector("strong").textContent = button.closest("li").querySelector("h2").textContent;
+        warning.querySelector("p").textContent = total
+          ? "该书包含 " + total + " 条高亮/笔记，删除后不可恢复"
+          : "删除此文档及其本地解析结果？";
+        const link = warning.querySelector("a");
+        link.hidden = !total;
+        link.href = url + "/annotations/export?format=markdown";
+        warning.returnValue = "";
+        warning.onclose = async () => {
+          if (warning.returnValue !== "delete") return;
+          try {
+            await json(url, { method: "DELETE" });
+            button.closest("li").remove();
+          } catch (error) { status.textContent = error.message; }
+        };
+        warning.showModal();
+      } catch (error) { status.textContent = error.message; }
     });
   }
 

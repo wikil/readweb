@@ -229,6 +229,7 @@ async function run() {
       await nextFrame();
       return {
         beforeHash, afterHash, beforeRepeat, afterRepeat: original.getBoundingClientRect().top,
+        margin: parseFloat(getComputedStyle(original).scrollMarginTop),
         hash: location.hash,
         duplicateFirst: document.getElementById(original.id) !== original,
         selectedOriginal: anchors(article).get(${target}) === original,
@@ -245,7 +246,8 @@ async function run() {
   assert.ok(clones.duplicateFirst && clones.selectedOriginal && clones.unchanged);
   assert.equal(clones.hash, "#page-" + target);
   assert.ok(clones.beforeHash < -100 && clones.beforeRepeat < -100);
-  assert.ok(Math.abs(clones.afterHash) < 2 && Math.abs(clones.afterRepeat) < 2);
+  assert.equal(clones.margin, 60);
+  assert.ok(Math.abs(clones.afterHash - clones.margin) < 2 && Math.abs(clones.afterRepeat - clones.margin) < 2);
   assert.ok(clones.dominant.pixels > 0);
   assert.equal(clones.page, clones.dominant.page);
   assert.equal(clones.count, chapter.end_page - chapter.start_page + 1);
@@ -273,13 +275,17 @@ async function run() {
     await resumed.command("Emulation.setDeviceMetricsOverride", {
       width, height: 844, deviceScaleFactor: 1, mobile: true,
     });
-    const edges = await resumed.evaluate(`[".chapter-heading", ".contents", "article"].map(selector => {
+    await until(() => resumed.evaluate(`(() => {
+      const drawer = document.querySelector(".rail-drawer");
+      return drawer.querySelector(".reader-rail") && !drawer.open && !drawer.getClientRects().length;
+    })()`), "closed drawer removed from flow");
+    const edges = await resumed.evaluate(`[".chapter-heading", "article"].map(selector => {
       const { left, right } = document.querySelector(selector).getBoundingClientRect();
       return [left, right];
     })`);
-    console.log("mobile_width=" + width + " heading_nav_article=" + JSON.stringify(edges));
+    console.log("mobile_width=" + width + " drawer_closed=true heading_article=" + JSON.stringify(edges));
     assert.deepEqual(edges[0], edges[1]);
-    assert.deepEqual(edges[0], edges[2]);
+    assert.ok(edges[0][0] > 0 && edges[0][1] < width);
   }
   resumed.socket.close();
   assert.ok(toc < 2000 && image < 500 && indexing);

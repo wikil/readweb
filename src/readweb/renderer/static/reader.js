@@ -1,5 +1,7 @@
-import { anchors, envelopes, viewportPage } from "./reader_pages.mjs";
+import { anchors, envelopes, originalBlock, serializeRange, viewportPage } from "./reader_pages.mjs";
 import { reconnectDelay, terminalEventStreamStatus } from "./reader_connection.mjs";
+import { startAnnotations } from "./reader_annotations.mjs";
+import { startToc } from "./reader_toc.mjs";
 
 const dialog = document.querySelector("#original-dialog");
 document.addEventListener("click", (event) => {
@@ -21,7 +23,26 @@ document.addEventListener("click", (event) => {
   dialog.showModal();
 });
 
-function startReader(article) {
+function watchFragments(article) {
+  // Native fragment navigation selects the first ID, even inside a translation.
+  function correctFragment() {
+    const page = location.hash.match(/^#page-(\d+)$/);
+    if (!page && !/^#p\d+-b\d+$/.test(location.hash)) return;
+    const node = page ? anchors(article).get(Number(page[1]))
+      : originalBlock(article, location.hash.slice(1));
+    if (node && document.getElementById(node.id) !== node) node.scrollIntoView();
+  }
+  addEventListener("hashchange", correctFragment);
+  // Activating the same fragment again does not fire hashchange.
+  document.addEventListener("click", (event) => {
+    if (!event.defaultPrevented && event.target.closest("a[href]")?.href === location.href) {
+      requestAnimationFrame(correctFragment);
+    }
+  });
+  return correctFragment;
+}
+
+function startReader(article, updateToc, correctFragment) {
   const doc = article.dataset.doc;
   const slug = article.dataset.chapter;
   const base = "/api/docs/" + doc;
@@ -52,21 +73,6 @@ function startReader(article) {
   const top = (node) => node.getBoundingClientRect().top;
   const clamp = (value) => Math.min(1, Math.max(0, value));
   const stages = () => [...article.children].filter((node) => node.matches("section[data-slot]"));
-
-  // Native fragment navigation selects the first ID, even inside a translation.
-  function correctFragment() {
-    const page = location.hash.match(/^#page-(\d+)$/);
-    if (!page) return;
-    const node = anchors(article).get(Number(page[1]));
-    if (node && document.getElementById(node.id) !== node) node.scrollIntoView();
-  }
-  addEventListener("hashchange", correctFragment);
-  // Activating the same fragment again does not fire hashchange.
-  document.addEventListener("click", (event) => {
-    if (!event.defaultPrevented && event.target.closest("a[href]")?.href === location.href) {
-      requestAnimationFrame(correctFragment);
-    }
-  });
 
   function post(path, data, keepalive = false) {
     return fetch(base + path, {
@@ -107,6 +113,7 @@ function startReader(article) {
   function update() {
     frame = 0;
     capture();
+    updateToc();
     save();
     clearTimeout(dwellTimer);
     if (!document.hidden) dwellTimer = setTimeout(sendCursor, 250);
@@ -262,6 +269,7 @@ function startReader(article) {
       return rect.bottom > 0 && rect.top < innerHeight;
     });
     const before = anchor && top(anchor);
+    const affected = new Set();
     for (const batches of scheduled) {
       const map = new Map(stages().map((slot) => [slot.dataset.slot, slot]));
       const replacements = batches.map((batch) => ({
@@ -276,6 +284,9 @@ function startReader(article) {
       for (const { nodes, html } of replacements) {
         const template = document.createElement("template");
         template.innerHTML = html;
+        for (const node of nodes) {
+          for (const page of node.dataset.pages.split(",")) affected.add(Number(page));
+        }
         nodes[0].replaceWith(template.content);
         for (const node of nodes.slice(1)) node.remove();
       }
@@ -288,6 +299,10 @@ function startReader(article) {
       if (after) delta = after.start + proportion * (after.end - after.start);
     }
     if (Math.abs(delta) > 0.5) window.scrollBy({ top: delta, behavior: "instant" });
+    if (affected.size) {
+      const pages = [...affected].sort((a, b) => a - b);
+      document.dispatchEvent(new CustomEvent("readweb:unlocked", { detail: { pages } }));
+    }
     update();
   }
 
@@ -385,8 +400,25 @@ function startReader(article) {
   });
 }
 
-const reader = document.querySelector("article[data-doc]");
-if (reader) startReader(reader);
+const reader = document.querySelector(".reader-shell article");
+if (reader) {
+  const updateToc = startToc(reader);
+  const correctFragment = watchFragments(reader);
+  if (reader.dataset.doc) {
+    startReader(reader, updateToc, correctFragment);
+    startAnnotations(reader);
+  } else {
+    // Static snapshots have no progress, cursor or event stream.
+    requestAnimationFrame(correctFragment);
+    let frame = 0;
+    addEventListener("scroll", () => {
+      if (!frame) frame = requestAnimationFrame(() => {
+        frame = 0;
+        updateToc();
+      });
+    }, { passive: true });
+  }
+}
 
 // Serialize the selected range without touching the live article or extension annotations.
 document.addEventListener("copy", (event) => {
@@ -395,27 +427,8 @@ document.addEventListener("copy", (event) => {
   const range = selection.getRangeAt(0);
   const article = document.querySelector("article");
   if (!article.contains(range.commonAncestorContainer)) return;
-  const copy = range.cloneRange();
-  for (const end of ["start", "end"]) {
-    const node = copy[end + "Container"];
-    const math = (node.nodeType === 1 ? node : node.parentElement)?.closest(
-      "[data-latex]",
-    );
-    if (math) {
-      if (end === "start") copy.setStartBefore(math);
-      else copy.setEndAfter(math);
-    }
-  }
-  const fragment = copy.cloneContents();
-  const formulae = fragment.querySelectorAll("[data-latex]");
-  if (!formulae.length) return;
-  formulae.forEach((el) => {
-    const isDisplay = el.classList.contains("eq-body");
-    el.replaceWith(isDisplay ? "$$" + el.dataset.latex + "$$" : "$" + el.dataset.latex + "$");
-  });
-  fragment
-    .querySelectorAll("p, h1, h2, h3, li, pre, figure, tr")
-    .forEach((el) => el.append("\n"));
-  event.clipboardData.setData("text/plain", fragment.textContent.trimEnd());
+  const text = serializeRange(range, { latex: true });
+  if (!text) return;
+  event.clipboardData.setData("text/plain", text);
   event.preventDefault();
 });

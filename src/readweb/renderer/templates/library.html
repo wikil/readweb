@@ -2,7 +2,7 @@
 {% block head %}<script type="module" src="/static/workbench.js"></script>{% endblock %}
 {% block body %}
 <main class="bookshelf">
-  <div class="shelf-heading"><h1>书架</h1><button id="open-settings" type="button">引擎设置</button></div>
+  <div class="shelf-heading"><h1>书架</h1><a href="/api/annotations/export" download>备份全部笔记 (.zip)</a><button id="open-settings" type="button">引擎设置</button></div>
   <label id="upload-zone" class="upload-zone"><strong>导入 PDF</strong><span>拖放文件或点击选择</span><input id="pdf-file" type="file" accept="application/pdf,.pdf"></label>
   <output id="upload-status" class="form-status" role="status"></output>
   <ul class="book-grid">
@@ -12,11 +12,19 @@
     <div class="book-detail"><h2><a href="/read/{{ m.doc_id }}">{{ m.title }}</a></h2>
     <small>已解析 {{ book.ready }} / {{ m.page_count }} 页{% if book.state.progress %} · 读到第 {{ m.pages[book.state.progress.page-1].label or book.state.progress.page }} 页{% endif %}</small>
     <progress value="{{ book.ready }}" max="{{ m.page_count }}" aria-label="解析进度"></progress>
-    <div class="book-actions"><a href="{{ book.resume }}">{{ '继续阅读' if book.state.progress else '开始阅读' }}</a><button type="button" class="delete-book" data-doc="{{ m.doc_id }}">删除</button></div></div>
+    <div class="book-actions"><a href="{{ book.resume }}">{{ '继续阅读' if book.state.progress else '开始阅读' }}</a><label class="notes-import">导入笔记 JSON<input type="file" data-doc="{{ m.doc_id }}" accept=".json,application/json"></label>
+    <button type="button" class="delete-book" data-doc="{{ m.doc_id }}">删除</button></div></div>
   </li>
   {% endfor %}
   </ul>
 </main>
+<dialog id="delete-dialog" class="form-dialog" aria-label="删除文档">
+  <form method="dialog">
+    <strong></strong><p></p>
+    <a download>先导出 Markdown</a>
+    <div class="book-actions"><button value="cancel" autofocus>取消</button><button value="delete">确认删除</button></div>
+  </form>
+</dialog>
 <dialog id="settings" class="form-dialog" aria-label="引擎设置">
   <h2>引擎设置</h2>
   <form id="engine-settings">

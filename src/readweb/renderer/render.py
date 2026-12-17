@@ -1,4 +1,6 @@
 import re
+from collections import defaultdict, deque
+from dataclasses import dataclass
 from functools import lru_cache
 from hashlib import sha256
 from html import unescape
@@ -17,8 +19,8 @@ from readweb.core.inline import safe_href, split_math
 from readweb.core.store import Store, load_ready_slice
 from readweb.pipeline.normalize import (
     VERSION,
-    all_entries,
     flagged,
+    heading_key,
     heading_matches,
     plain,
 )
@@ -30,6 +32,7 @@ from .flow import (
     SegmentSlot,
     Warning,
     assemble_slots,
+    chapter_blocks,
     join_runs,
     page_chapters,
 )
@@ -226,7 +229,14 @@ def chapter_inputs(
 
 
 def chapter_content(
-    directory, meta, chapter, ns_by_page=None, ocr_by_page=None, *, inputs=None
+    directory,
+    meta,
+    chapter,
+    ns_by_page=None,
+    ocr_by_page=None,
+    *,
+    inputs=None,
+    bookmarks=None,
 ):
     slices, index, ns_by_page, ocr_by_page = (
         inputs
@@ -234,10 +244,120 @@ def chapter_content(
         else chapter_inputs(directory, chapter, ns_by_page, ocr_by_page)
     )
     items = assemble_slots(meta, chapter, slices, index, ns_by_page, ocr_by_page)
-    return items, item_renderer(meta, chapter, slices, index, ns_by_page), index
+    return (
+        items,
+        item_renderer(meta, chapter, slices, index, ns_by_page, bookmarks=bookmarks),
+        index,
+    )
 
 
-def item_renderer(meta, chapter, slices, index, ns_by_page):
+@dataclass(frozen=True)
+class Bookmark:
+    index: int
+    title: str
+    page: int
+    level: int
+    slug: str
+
+
+def book_toc(meta: m.DocumentMeta) -> list[Bookmark]:
+    """Use frozen root/child chapter starts, never the shared-page redirect."""
+    if not meta.toc:
+        return [
+            Bookmark(i, c.title, c.start_page, 1, c.slug)
+            for i, c in enumerate(meta.chapters)
+        ]
+
+    # toc-l1@1 promotes *all* eligible children of roots over one common
+    # span limit. Recover the interval sizes from the frozen promotion count,
+    # without assuming today's limit or treating identical titles as boundaries.
+    units = [c for c in meta.chapters if c.kind == "chapter"]
+    roots = sorted(enumerate(meta.toc), key=lambda pair: pair[1].page)
+    spans = []
+    for i, (_, root) in enumerate(roots):
+        end = roots[i + 1][1].page if i + 1 < len(roots) else meta.page_count
+        count = sum(root.page <= child.page <= end for child in root.children)
+        spans.append((end - root.page + 1, i, count))
+    sizes = [1] * len(roots)
+    remaining = len(units) - len(roots)
+    for _, i, count in sorted(spans, reverse=True):
+        if remaining <= 0:
+            break
+        sizes[i] += count
+        remaining -= count
+
+    intervals = {}
+    start = 0
+    for (index, _), size in zip(roots, sizes, strict=True):
+        intervals[index] = units[start : start + size]
+        start += size
+
+    result = []
+
+    def visit(entry, owner, promoted=None):
+        if not owner or not owner.start_page <= entry.page <= owner.end_page:
+            # Short documents, or an out-of-order destination outside its parent.
+            owner = page_chapters(meta, entry.page)[-1]
+        result.append(
+            Bookmark(len(result), entry.title, entry.page, entry.level, owner.slug)
+        )
+        for child in entry.children:
+            candidates = promoted and promoted.get((child.page, child.title))
+            visit(child, candidates.popleft() if candidates else owner)
+
+    for index, root in enumerate(meta.toc):
+        group = intervals[index]
+        promoted = defaultdict(deque)
+        for c in group[1:]:
+            promoted[c.start_page, c.start_heading or c.title].append(c)
+        visit(root, group[0] if group else None, promoted)
+
+    front = meta.chapters[0]
+    if front.kind == "frontmatter" and not any(b.slug == front.slug for b in result):
+        # Synthetic entry: keep the original zero-based data-toc indices intact.
+        level = min(b.level for b in result)
+        result.insert(0, Bookmark(-1, front.title, front.start_page, level, front.slug))
+    return result
+
+
+def heading_bookmarks(blocks, entries):
+    """Match a complete chapter page, independent of SSE batch or slot order."""
+    headings = {
+        block.id: plain(block.runs)
+        for block in blocks
+        if isinstance(block, m.HeadingBlock)
+    }
+    matched = {}
+    remaining = list(entries)
+
+    def exact(title, label):
+        return bool(heading_key(label)) and heading_key(title) == heading_key(label)
+
+    # Reserve exact titles first so a fuzzy prefix cannot steal a sibling.
+    for matches in (exact, heading_matches):
+        for entry in remaining[:]:
+            for key, title in headings.items():
+                if key not in matched and matches(title, entry.title):
+                    matched[key] = entry.index
+                    remaining.remove(entry)
+                    break
+    return matched
+
+
+def item_renderer(meta, chapter, slices, index, ns_by_page, *, bookmarks=None):
+    if bookmarks is None:
+        bookmarks = book_toc(meta) if meta.toc else []
+    by_page = defaultdict(list)
+    for entry in bookmarks:
+        if entry.slug == chapter.slug:
+            by_page[entry.page].append(entry)
+
+    # Most event batches touch very few pages. Only match pages being emitted.
+    @lru_cache(maxsize=None)
+    def matched(page):
+        blocks = chapter_blocks(meta, chapter, page, slices[page].blocks)
+        return heading_bookmarks(blocks, by_page[page])
+
     root = f"/assets/{meta.doc_id}"
     tmpl = env.get_template("blocks.html").module
     revisions = {}
@@ -292,6 +412,9 @@ def item_renderer(meta, chapter, slices, index, ns_by_page):
             meta,
             chapter,
             crop_url,
+            matched(item.page).get(item.id)
+            if isinstance(item, m.HeadingBlock) and item.page in by_page
+            else None,
         )
 
     return render
@@ -309,6 +432,7 @@ def chapter_html(
     workbench=False,
     engines=(),
 ):
+    book = book_toc(meta)
     items, render, index = chapter_content(
         directory,
         meta,
@@ -316,28 +440,24 @@ def chapter_html(
         ns_by_page,
         ocr_by_page,
         inputs=inputs,
+        bookmarks=book if meta.toc else [],
     )
     state = state or Store.read_state(directory)
-    headings = [item for item in items if isinstance(item, m.HeadingBlock)]
-    navigation = []
-    used = set()
-    for entry in all_entries(meta.toc):
-        if chapter.start_page <= entry.page <= chapter.end_page:
-            match = next(
-                (
-                    h
-                    for h in headings
-                    if h.page == entry.page
-                    and heading_matches(plain(h.runs), entry.title)
-                ),
-                None,
-            )
-            navigation.append(
-                (entry.title, match.id if match else f"page-{entry.page}")
-            )
-            if match:
-                used.add(match.id)
-    navigation.extend((plain(h.runs), h.id) for h in headings if h.id not in used)
+    outline = [b for b in book if meta.toc and b.slug == chapter.slug]
+    # A stable page sort keeps DOM order within a page, including unmatched titles.
+    headings = sorted(
+        (item for item in items if isinstance(item, m.HeadingBlock)),
+        key=lambda h: h.page,
+    )
+    use_bookmarks = len(outline) >= 2
+    if use_bookmarks:
+        navigation = [(b.title, f"page-{b.page}", b.level, b.index) for b in outline]
+    else:
+        navigation = [
+            (title, h.id, h.level, None)
+            for h in headings
+            if (title := plain(h.runs).strip())
+        ]
     return env.get_template("chapter.html").render(
         meta=meta,
         chapter=chapter,
@@ -345,6 +465,10 @@ def chapter_html(
         has_pending=any(isinstance(item, SegmentSlot) for item in items),
         language=language_for_chapter(meta, chapter.slug, index),
         navigation=navigation,
+        use_bookmarks=use_bookmarks,
+        min_level=min((row[2] for row in navigation), default=1),
+        book=book,
+        min_book_level=min((b.level for b in book), default=1),
         engines=engines,
         state=state,
         progress_json=state.progress.model_dump(mode="json")

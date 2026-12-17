@@ -1,14 +1,79 @@
 {% extends "base.html" %}{% block language %}{{ language }}{% endblock %}{% block title %}{{ chapter.title }} · {{ meta.title }}{% endblock %}
 {% block head %}<meta name="dc.identifier" content="urn:x-readweb:sha256:{{meta.sha256}}/{{chapter.slug}}"><meta name="dc.relation.ispartof" content="urn:x-readweb:sha256:{{meta.sha256}}"><script type="module" src="/static/reader.js"></script>{% endblock %}
 {% block body %}
-{% if workbench %}<div class="reader-controls notranslate" translate="no" lang="zh-CN">
+<div class="reader-bar notranslate" translate="no" lang="zh-CN">
+<div class="reader-controls">
+  <button type="button" id="rail-toggle" aria-controls="reader-rail" aria-expanded="false" aria-label="目录与笔记" title="目录与笔记">☰ 目录</button>
+  {% if workbench %}
   <output id="current-page"></output>
   <button type="button" data-dialog="jump-dialog">跳页</button>
   <button type="button" data-dialog="parse-dialog">解析选项</button>
   <a href="/#settings">引擎设置</a>
+  {% endif %}
 </div>
 <div id="reader-notice" lang="zh-CN" class="reader-notice notranslate" translate="no" role="status" hidden><span></span> <a href="/#settings" hidden>设置</a><button type="button" hidden></button></div>
-{% endif %}
+</div>
+<div class="reader-shell">
+<aside id="reader-rail" class="reader-rail notranslate" lang="zh-CN" translate="no" aria-label="阅读侧栏" hidden>
+  <div class="rail-tabs" role="tablist" aria-label="阅读侧栏">
+    <button type="button" role="tab" id="toc-tab" aria-controls="toc-panel" aria-selected="true">目录</button>
+    <button type="button" role="tab" id="notes-tab" aria-controls="notes-panel" aria-selected="false" tabindex="-1">笔记</button>
+    <button type="button" id="rail-close" aria-label="关闭侧栏">×</button>
+  </div>
+  <div id="toc-panel" role="tabpanel" aria-labelledby="toc-tab">
+    <nav translate="no" aria-labelledby="toc-tab">
+      {% if meta.chapters|length > 1 %}
+      <div class="rail-scope" role="group" aria-label="目录范围">
+        <button type="button" aria-controls="chapter-toc" aria-pressed="true">本章大纲</button>
+        <button type="button" aria-controls="book-toc" aria-pressed="false">全书目录</button>
+      </div>
+      <template id="book-toc-template">
+        {% for b in book %}<li style="--depth: {{ [0, b.level - min_book_level]|max }}"><a data-slug="{{ b.slug }}" href="/read/{{ meta.doc_id }}/{{ b.slug }}#page-{{ b.page }}">{{ b.title }}</a></li>{% endfor %}
+      </template>
+      {% endif %}
+      <input id="toc-filter" type="search" placeholder="筛选目录" aria-label="筛选目录" hidden>
+      <ul id="chapter-toc" data-source-kind="{{ 'bookmarks' if use_bookmarks else 'headings' }}">
+        {% for title, anchor, level, idx in navigation %}<li style="--depth: {{ level - min_level }}"><a href="#{{ anchor }}"{% if idx is not none %} data-toc="{{ idx }}"{% endif %}>{{ title }}</a></li>{% endfor %}
+      </ul>
+      {% if meta.chapters|length > 1 %}<ul id="book-toc" hidden></ul>{% endif %}
+      <p class="rail-hint" id="toc-empty"{% if navigation %} hidden{% endif %}>随阅读解析自动生成大纲</p>
+    </nav>
+  </div>
+  <div role="tabpanel" id="notes-panel" aria-labelledby="notes-tab" hidden>
+    {% if workbench %}
+    <div class="note-scope" role="group" aria-label="笔记范围" data-chapters='{{ meta.chapters|map(attribute="slug")|list|tojson }}'>
+      <button type="button" aria-pressed="true" data-scope="chapter">本章</button>
+      <button type="button" aria-pressed="false" data-scope="book">全书</button>
+    </div>
+    <input id="note-search" type="search" placeholder="搜索引文和笔记" aria-label="搜索引文和笔记">
+    <div class="note-actions">
+      <select id="note-color" aria-label="筛选颜色">
+        <option value="">全部颜色</option>
+        <option value="yellow">黄色</option><option value="green">绿色</option>
+        <option value="blue">蓝色</option><option value="pink">粉色</option>
+      </select>
+      <label><input id="only-notes" type="checkbox">仅看含笔记</label>
+    </div>
+    <output id="note-count"></output>
+    <ul id="note-list"></ul>
+    <details class="note-files">
+      <summary>导入与导出</summary>
+      <label><input type="checkbox" id="note-links" checked>Markdown 带原文链接</label>
+      <div class="note-actions">
+        <button type="button" id="copy-notes">复制 Markdown</button>
+        <a id="download-md" download>导出 Markdown</a>
+        <a id="download-json" download>导出 JSON</a>
+        <label class="notes-import">导入 JSON<input type="file" id="import-notes" accept=".json,application/json"></label>
+      </div>
+      <output id="file-status" role="status"></output>
+    </details>
+    {% else %}
+    <p class="rail-hint">请在阅读工作台中查看笔记。</p>
+    {% endif %}
+  </div>
+  <label class="rail-shortcut"><input type="checkbox" id="rail-shortcut"> 使用 T 键开关侧栏</label>
+</aside>
+<dialog class="rail-drawer notranslate" translate="no" lang="zh-CN" aria-label="目录与笔记"></dialog>
 <main>{% if workbench %}<div class="chapter-heading">
   {% if chapter.kind == "chapter" %}
   <p class="chapter-title">{{ chapter.title }}</p>
@@ -18,10 +83,27 @@
   {% if has_pending and language and not language.lower().startswith("zh") %}
   <small lang="zh-CN" translate="no" class="notranslate">若未自动翻译，请在正文出现后从浏览器或扩展工具栏启动翻译。</small>
   {% endif %}
-</div>{% endif %}<nav class="contents" lang="zh-CN" translate="no"><details><summary>目录</summary><ul>{% for c in meta.chapters %}<li><a href="/read/{{ meta.doc_id }}/{{ c.slug }}"{% if c==chapter %} aria-current="page"{% endif %}>{{ c.title }}</a></li>{% endfor %}{% for title,anchor in navigation %}<li><a href="#{{ anchor }}">{{ title }}</a></li>{% endfor %}</ul></details></nav>
-<article{% if workbench %} data-doc="{{ meta.doc_id }}" data-chapter="{{ chapter.slug }}" data-render-gen="{{ state.render_gen }}" data-progress='{{ progress_json|tojson }}' data-page-labels='{{ meta.pages[chapter.start_page-1:chapter.end_page]|map(attribute="label")|list|tojson }}' data-start-page="{{ chapter.start_page }}"{% endif %}>{% for item in items %}{{ item }}{% endfor %}</article></main>
+</div>{% endif %}
+<article data-chapter="{{ chapter.slug }}"{% if workbench %} data-doc="{{ meta.doc_id }}" data-render-gen="{{ state.render_gen }}" data-progress='{{ progress_json|tojson }}' data-page-labels='{{ meta.pages[chapter.start_page-1:chapter.end_page]|map(attribute="label")|list|tojson }}' data-start-page="{{ chapter.start_page }}"{% endif %}>{% for item in items %}{{ item }}{% endfor %}</article></main>
+</div>
 <dialog id="original-dialog" lang="zh-CN" translate="no" aria-label="原页对照"><form method="dialog"><button>关闭</button></form><div class="original"><img alt="原页"><span hidden></span></div></dialog>
 {% if workbench %}
+{% macro colors() -%}
+{% for code, label in [('yellow','黄'),('green','绿'),('blue','蓝'),('pink','粉')] %}
+<button type="button" class="note-swatch" data-color="{{ code }}" aria-label="{{ label }}色高亮" title="{{ label }}色高亮"></button>
+{% endfor %}
+{%- endmacro %}
+<div id="note-overlay" aria-hidden="true" translate="no"></div>
+<div id="note-toast" role="status" lang="zh-CN" translate="no" hidden></div>
+<div popover="auto" id="note-tools" class="note-popover notranslate" role="toolbar" aria-label="添加高亮" lang="zh-CN" translate="no">
+  <div class="note-actions">{{ colors() }}<button type="button" id="add-note">写笔记</button></div>
+</div>
+<div popover="auto" id="note-editor" class="note-popover notranslate" role="dialog" aria-label="编辑笔记" lang="zh-CN" translate="no">
+  <div class="note-actions">{{ colors() }}<button type="button" id="delete-note">删除</button><button type="button" id="close-note" aria-label="关闭编辑">×</button></div>
+  <blockquote></blockquote>
+  <textarea rows="4" maxlength="20000" aria-label="笔记内容" placeholder="写下想法…"></textarea>
+  <div class="note-actions"><output role="status"></output><button type="button" id="save-note">保存</button></div>
+</div>
 <dialog id="jump-dialog" class="form-dialog" lang="zh-CN" translate="no" aria-label="跳页">
   <form id="jump-form"><label>页码 <input name="q" required autofocus maxlength="100"></label>
   <label>类型 <select name="kind"><option value="printed">印刷页码</option><option value="physical">PDF 物理页</option></select></label>

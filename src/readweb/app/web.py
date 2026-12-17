@@ -7,16 +7,18 @@ import re
 import shutil
 import tempfile
 from collections.abc import Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
 from time import time
-from typing import Literal
+from typing import Annotated, Literal
+from urllib.parse import quote
 
 import anyio
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi import Path as ApiPath
 from fastapi.responses import (
     FileResponse,
     HTMLResponse,
@@ -25,13 +27,14 @@ from fastapi.responses import (
     StreamingResponse,
 )
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from pypdfium2 import PdfiumError
 from starlette.requests import ClientDisconnect
 
 from readweb.adapters.pdf.adapter import PageLimitExceeded, crop_page, page_image
 from readweb.adapters.pdf.links import load as load_links
 from readweb.adapters.pdf.textlayer import language_for_chapter, probe_with_languages
+from readweb.core import annotations as ann
 from readweb.core.config import (
     SettingsUpdate,
     load_config,
@@ -358,6 +361,189 @@ def create_app(
         directory, _ = doc(doc_id)
         await scheduler.delete(directory, doc_id)
         return {"deleted": True}
+
+    ann_base = "/api/docs/{doc_id}/annotations"
+
+    async def limited_body(request: Request, limit: int) -> bytearray:
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > limit:
+                raise HTTPException(413, "批注请求过大")
+            body.extend(chunk)
+        return body
+
+    async def single_body(request: Request):
+        return await limited_body(request, ann.MAX_BODY)
+
+    async def backup_body(request: Request):
+        return await limited_body(request, ann.MAX_FILE)
+
+    def read_annotations(doc_id, chapter=None):
+        directory, meta = doc(doc_id)
+        if chapter is not None:
+            chapter_for(meta, chapter)
+        try:
+            return directory, meta, ann.AnnotationStore.read(directory)
+        except ValueError:
+            raise HTTPException(500, "批注文件损坏，请先备份原文件") from None
+
+    @contextmanager
+    def edit_annotations(doc_id):
+        # Same lock as move_to_trash. The existence check in doc() must be inside.
+        if not re.fullmatch("[a-f0-9]{12}", doc_id):
+            raise HTTPException(404)
+        with scheduler.document_lock(doc_id):
+            directory, meta, store = read_annotations(doc_id)
+            try:
+                yield meta, store
+                store.save(directory, meta)
+            except ann.LimitExceeded as exc:
+                raise HTTPException(413, str(exc)) from None
+            except ValidationError:
+                raise HTTPException(422, "批注格式或字段无效") from None
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from None
+
+    def annotation_index(store, ann_id):
+        for i, item in enumerate(store.annotations):
+            if item.id == ann_id:
+                return i
+        raise HTTPException(404, "批注已不存在")
+
+    @app.get(ann_base)
+    def list_annotations(doc_id: str, request: Request, chapter: str | None = None):
+        _, _, store = read_annotations(doc_id, chapter)
+        data = json.dumps(
+            {
+                "annotations": [
+                    a.model_dump(mode="json") for a in store.selected(chapter)
+                ],
+                "total": len(store.annotations),
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode()
+        etag = '"' + sha256(data).hexdigest() + '"'
+        headers = {"ETag": etag, "Cache-Control": "private, no-cache"}
+        if any(
+            tag.strip().removeprefix("W/") in {"*", etag}
+            for tag in request.headers.get("if-none-match", "").split(",")
+        ):
+            return Response(status_code=304, headers=headers)
+        return Response(data, media_type="application/json", headers=headers)
+
+    @app.post(ann_base, status_code=201)
+    def add_annotation(doc_id: str, body: Annotated[bytearray, Depends(single_body)]):
+        with edit_annotations(doc_id) as (_, store):
+            item = ann.Annotation.create(ann.NewAnnotation.model_validate_json(body))
+            store.annotations.append(item)
+        return item
+
+    @app.patch(ann_base + "/{ann_id}")
+    def patch_annotation(
+        doc_id: str,
+        ann_id: Annotated[str, ApiPath(pattern=ann.ID_PATTERN)],
+        body: Annotated[bytearray, Depends(single_body)],
+    ):
+        with edit_annotations(doc_id) as (_, store):
+            change = ann.Patch.model_validate_json(body)
+            idx = annotation_index(store, ann_id)
+            old = store.annotations[idx]
+            if change.expected_rev != old.rev:
+                raise HTTPException(
+                    409,
+                    {
+                        "message": "批注已在别处修改",
+                        "current": old.model_dump(mode="json"),
+                    },
+                )
+            item = change.apply(old)
+            store.annotations[idx] = item
+        return item
+
+    @app.delete(ann_base + "/{ann_id}")
+    def remove_annotation(
+        doc_id: str, ann_id: Annotated[str, ApiPath(pattern=ann.ID_PATTERN)]
+    ):
+        with edit_annotations(doc_id) as (_, store):
+            store.annotations.pop(annotation_index(store, ann_id))
+        return {"deleted": True}
+
+    def download(data, media_type, filename):
+        return Response(
+            data,
+            media_type=media_type,
+            headers={
+                "Content-Disposition": "attachment; filename*=UTF-8''"
+                + quote(filename, safe=""),
+                "Cache-Control": "private, no-store",
+            },
+        )
+
+    @app.get(ann_base + "/export")
+    def export_annotations(
+        doc_id: str,
+        request: Request,
+        format: Literal["markdown", "json"] = "markdown",
+        chapter: str | None = None,
+        include_links: bool = True,
+    ):
+        _, meta, store = read_annotations(doc_id, chapter)
+        backup = store.export(meta, chapter)
+        name = backup.filename()
+        if format == "json":
+            return download(
+                backup.model_dump_json(), "application/json", name + ".json"
+            )
+        origin = (security.public_origin or str(request.base_url)).rstrip("/")
+        return download(
+            backup.markdown(meta, origin if include_links else None),
+            "text/markdown; charset=utf-8",
+            name + ".md",
+        )
+
+    @app.post(ann_base + "/import")
+    def import_annotations(
+        doc_id: str,
+        body: Annotated[bytearray, Depends(backup_body)],
+        allow_hash_mismatch: bool = False,
+        conflict: ann.Conflict = "skip",
+    ):
+        with edit_annotations(doc_id) as (meta, store):
+            incoming = ann.Backup.model_validate_json(body)
+            if incoming.doc_sha256 != meta.sha256 and not allow_hash_mismatch:
+                raise HTTPException(
+                    409,
+                    {
+                        "message": "导入文件与当前书籍的 SHA-256 不同",
+                        "expected": meta.sha256,
+                        "received": incoming.doc_sha256,
+                    },
+                )
+            return store.merge(meta, incoming.annotations, conflict)
+
+    @app.get("/api/annotations/export")
+    def backup_library():
+        def books():
+            for path in sorted(root.glob("*/annotations.json")):
+                doc_id = path.parent.name
+                if not re.fullmatch("[a-f0-9]{12}", doc_id):
+                    continue
+                with scheduler.document_lock(doc_id):
+                    if (
+                        doc_id in scheduler.tombstones
+                        or not (path.parent / "meta.json").is_file()
+                    ):
+                        continue
+                    _, meta, store = read_annotations(doc_id)
+                    if not store.annotations:
+                        continue
+                    backup = store.export(meta)
+                yield meta, backup
+
+        return download(
+            ann.bookshelf_zip(books()), "application/zip", "ReadWeb-notes.zip"
+        )
 
     @app.get("/read/{doc_id}", response_class=HTMLResponse)
     def contents(doc_id: str):
