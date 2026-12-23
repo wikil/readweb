@@ -333,12 +333,12 @@ const translated = () => document.documentElement.matches(".translated-ltr,.tran
 const idle = callback => window.requestIdleCallback
   ? requestIdleCallback(callback, { timeout: 350 }) : setTimeout(callback, 0);
 
-function painter(article, edit) {
+function painter(article, edit, toast) {
   const overlay = $("#note-overlay");
   const registry = typeof Highlight === "function" && CSS.highlights;
   const webkit = /AppleWebKit/.test(navigator.userAgent) &&
     (!/Chrome|Chromium|Edg\//.test(navigator.userAgent) || /iPhone|iPad/.test(navigator.userAgent));
-  let index = new Map(), active = [], flashId, timer, frame;
+  let index = new Map(), active = [], flashId, timer, frame, emphasis, fade;
 
   function draw() {
     frame = 0;
@@ -370,6 +370,10 @@ function painter(article, edit) {
         add("note-rect", flash ? "flash" : item.color, r.left + scrollX, r.top + scrollY, r.width, r.height);
       }
     }
+    if (emphasis?.isConnected && !(registry && registry.has("rw-flash"))) {
+      const r = emphasis.getBoundingClientRect();
+      add("note-frame", "flash", r.left + scrollX, r.top + scrollY, r.width, r.height);
+    }
     overlay.replaceChildren(fragment);
   }
   function scheduleDraw() {
@@ -379,6 +383,18 @@ function painter(article, edit) {
   for (const node of [article, $(".reader-shell"), document.body]) resize.observe(node);
   article.addEventListener("scroll", scheduleDraw, true);
   document.addEventListener("readweb:layout", scheduleDraw);
+  document.addEventListener("readweb:unlocked", scheduleDraw);
+  document.addEventListener("readweb:emphasize", ({ detail: { block, notice } }) => {
+    if (notice) toast(notice);
+    let range;
+    if (!block.matches("figure,table,.equation,.slice-placeholder,img") && block.textContent.trim()) {
+      range = document.createRange();
+      range.selectNodeContents(block);
+      const children = block.querySelector(":scope > ul,:scope > ol");
+      if (children) range.setEndBefore(children);
+    }
+    flash(undefined, range, block);
+  });
 
   function update(items, entries) {
     active = [];
@@ -401,19 +417,30 @@ function painter(article, edit) {
       }
       const target = entries.get(flashId);
       if (target?.state === "active") registry.set("rw-flash", new Highlight(target.range));
-      else registry.delete("rw-flash");
+      else if (!emphasis) registry.delete("rw-flash");
     }
-    if (!active.length) overlay.replaceChildren();
+    if (!active.length && !emphasis) overlay.replaceChildren();
     scheduleDraw();
   }
 
-  function flash(id, range) {
+  function flash(id, range, block) {
     clearTimeout(timer);
     flashId = id;
-    if (registry) registry.set("rw-flash", new Highlight(range));
+    emphasis = block;
+    if (registry) {
+      if (range) registry.set("rw-flash", new Highlight(range));
+      else registry.delete("rw-flash");
+    }
+    // Highlight pseudo-elements inherit the registered color from the root.
+    fade?.cancel();
+    fade = document.documentElement.animate([
+      { "--rw-flash": "rgba(245,155,48,0.55)" },
+      { "--rw-flash": "rgba(245,155,48,0)" },
+    ], { duration: 1800, easing: "ease-in", fill: "forwards" });
     scheduleDraw();
     timer = setTimeout(() => {
-      flashId = undefined;
+      flashId = emphasis = undefined;
+      fade.cancel();
       if (registry) registry.delete("rw-flash");
       scheduleDraw();
     }, 1800);
@@ -423,7 +450,7 @@ function painter(article, edit) {
   article.addEventListener("dblclick", () => clearTimeout(clickTimer));
   article.addEventListener("click", event => {
     clearTimeout(clickTimer);
-    if (event.detail !== 1 || event.target.closest("a,button,[data-source]," + EXCLUDED_SELECTOR)) return;
+    if (event.altKey || event.detail !== 1 || event.target.closest("a,button,[data-source]," + EXCLUDED_SELECTOR)) return;
     const block = blockOf(event.target);
     if (!index.has(block)) return;
     const x = event.clientX, y = event.clientY;
@@ -459,9 +486,16 @@ function showAt(popover, rect) {
   popover.style.top = Math.max(8, Math.min(y, innerHeight - height - 8)) + "px";
 }
 
-function selectionTools(article, index, create, toast) {
+function setSource(button, doc, page, entry) {
+  button.dataset.source = "/assets/" + doc + "/pages/" + (entry?.page ?? page);
+  if (entry?.bbox) button.dataset.bbox = entry.bbox.join(",");
+  else delete button.dataset.bbox;
+}
+
+function selectionTools(article, index, create, toast, compare) {
   const tools = $("#note-tools");
-  let timer, snapshot, crossedSlot;
+  const source = tools.querySelector(".note-source");
+  let timer, snapshot, crossedSlot, readOnly;
   let dragging = false, pending = false;
   function clearSnapshot() {
     snapshot = undefined;
@@ -473,10 +507,18 @@ function selectionTools(article, index, create, toast) {
   }
   function sync() {
     const selection = getSelection();
-    if (!selection.rangeCount || selection.isCollapsed || translated()) return hide();
+    if (!selection.rangeCount || selection.isCollapsed) return hide();
     snapshot = selection.getRangeAt(0).cloneRange();
     const root = snapshot.commonAncestorContainer;
-    if (!article.contains(root) || element(root)?.closest(EXCLUDED_SELECTOR)) return hide();
+    if (!article.contains(root)) return hide();
+    const entry = compare.selection(snapshot);
+    const excluded = element(root)?.closest(EXCLUDED_SELECTOR);
+    readOnly = translated() || !!excluded;
+    if (excluded && !excluded.matches(TRANSLATION_SELECTOR)) return hide();
+    if (readOnly && !entry) return hide();
+    source.hidden = !entry;
+    if (entry) setSource(source, article.dataset.doc, entry.page, entry);
+    for (const action of tools.querySelectorAll("[data-color],#add-note")) action.hidden = readOnly;
     trimSlotEnd(snapshot);
     if (snapshot.collapsed) return hide();
     // A cloned Range is still live. Remember any unsafe intersection even
@@ -525,7 +567,8 @@ function selectionTools(article, index, create, toast) {
   tools.addEventListener("mousedown", event => event.preventDefault());
   tools.addEventListener("click", async event => {
     const button = event.target.closest("button");
-    if (!button || !snapshot || translated()) return;
+    if (button === source) return hide();
+    if (!button?.matches("[data-color],#add-note") || !snapshot || readOnly || translated()) return;
     const range = snapshot, unsafe = crossedSlot;
     hide();
     try {
@@ -539,7 +582,7 @@ function selectionTools(article, index, create, toast) {
   });
 }
 
-function editor(items, write, toast) {
+function editor(items, write, toast, sourceFor) {
   const card = $("#note-editor");
   const textarea = card.querySelector("textarea");
   const status = card.querySelector("output");
@@ -641,6 +684,7 @@ function editor(items, write, toast) {
     clearTimeout(timer);
     draft = { base: item, color: item.color, note: item.note };
     card.querySelector("blockquote").textContent = item.quote.exact_latex;
+    sourceFor(card.querySelector(".note-source"), item);
     textarea.value = item.note;
     status.textContent = "";
     render();
@@ -649,7 +693,7 @@ function editor(items, write, toast) {
   };
 }
 
-function notesPanel(article, items, entries, edit, navigate, reload) {
+function notesPanel(article, items, entries, edit, navigate, reload, sourceFor) {
   const { doc, chapter } = article.dataset;
   const panel = $("#notes-panel");
   const search = $("#note-search"), color = $("#note-color"), only = $("#only-notes");
@@ -716,13 +760,11 @@ function notesPanel(article, items, entries, edit, navigate, reload) {
       button.textContent = "编辑";
       button.onclick = () => { $(".rail-drawer[open]")?.close(); edit(item.id); };
       li.append(button);
-      if (aside) {
-        const check = document.createElement("button");
-        check.dataset.source = "/assets/" + doc + "/pages/" + item.page_start;
-        check.textContent = "核对原页";
-        check.onclick = () => $(".rail-drawer[open]")?.close();
-        li.append(check);
-      }
+      const check = document.createElement("button");
+      sourceFor(check, item);
+      check.textContent = "原页";
+      check.onclick = () => $(".rail-drawer[open]")?.close();
+      li.append(check);
       fragment.append(li);
     }
     $("#note-count").textContent = rows.length ? rows.length + " 条高亮/笔记" :
@@ -759,7 +801,7 @@ function notesPanel(article, items, entries, edit, navigate, reload) {
   return render;
 }
 
-export function startAnnotations(article) {
+export function startAnnotations(article, compare) {
   const { doc, chapter } = article.dataset;
   const url = "/api/docs/" + doc + "/annotations";
   const channel = new BroadcastChannel("readweb-ann:" + doc);
@@ -767,9 +809,13 @@ export function startAnnotations(article) {
   const index = createIndex(article);
   let toastTimer, pendingFocus, expectedY = scrollY, etag, generation = 0;
   let initial = true, initialCancelled = false, frozen = translated();
-  const edit = editor(items, write, toast);
-  const paint = painter(article, edit);
-  const render = notesPanel(article, items, entries, edit, navigate, reload);
+  function sourceFor(button, item) {
+    const entry = entries.get(item.id);
+    setSource(button, doc, item.page_start, entry?.state === "active" && compare.selection(entry.range));
+  }
+  const edit = editor(items, write, toast, sourceFor);
+  const paint = painter(article, edit, toast);
+  const render = notesPanel(article, items, entries, edit, navigate, reload, sourceFor);
 
   function toast(text) {
     clearTimeout(toastTimer);
@@ -892,7 +938,7 @@ export function startAnnotations(article) {
     const item = await write("POST", null, data);
     if (withNote) edit(item.id, rect);
     else if (entries.get(item.id)?.state === "orphan") toast("摘录已保存，上下文不足以安全定位");
-  }, toast);
+  }, toast, compare);
   channel.onmessage = reload;
   document.addEventListener("visibilitychange", () => { if (!document.hidden) reload(); });
 

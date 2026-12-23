@@ -718,3 +718,38 @@ html[data-workbench] :is(.rail-drawer, #original-dialog) { overscroll-behavior: 
   border: 2px solid var(--accent);
   background: #dc96342b;
 }
+
+@property --rw-flash {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: rgba(245, 155, 48, 0.55);
+}
+#note-overlay .note-frame {
+  border: 2px solid var(--rw-flash);
+  border-radius: 0.35rem;
+  background: color-mix(in srgb, var(--rw-flash) 22%, transparent);
+}
+.pdf-viewer { position: relative; }
+.pdf-follow, .pdf-prompt {
+  position: absolute;
+  z-index: 1;
+  top: 3rem;
+  inset-inline: 0.5rem;
+  margin: auto;
+  width: fit-content;
+  max-width: calc(100% - 1rem);
+  border: 1px solid var(--line);
+  border-radius: 0.45rem;
+  background: var(--canvas);
+  padding: 0.35rem 0.65rem;
+  box-shadow: 0 2px 10px #0002;
+}
+.pdf-follow button {
+  background: transparent;
+  border: 0;
+  font: inherit;
+  padding: 0.25rem;
+  text-decoration: underline;
+}
+.pdf-prompt { top: auto; bottom: 1rem; }
+.pdf-page-stage { cursor: crosshair; }

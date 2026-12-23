@@ -106,9 +106,10 @@ function startReader(article, updateToc, correctFragment) {
   }
 
   function sendCursor(hidden = false) {
-    if (paused || !current || (!hidden && current.page === sentPage)) return;
-    if (!hidden) sentPage = current.page;
-    post("/cursor", { chapter_slug: slug, client_id: client, page: current.page, hidden }, hidden)
+    const page = compare.pendingPage ?? current?.page;
+    if (paused || !page || (!hidden && page === sentPage)) return;
+    if (!hidden) sentPage = page;
+    post("/cursor", { chapter_slug: slug, client_id: client, page, hidden }, hidden)
       .then((response) => { if (!response.ok && !hidden) sentPage = undefined; })
       .catch(() => { if (!hidden) sentPage = undefined; });
   }
@@ -117,6 +118,7 @@ function startReader(article, updateToc, correctFragment) {
     frame = 0;
     capture();
     updateToc();
+    compare.follow();
     save();
     clearTimeout(dwellTimer);
     if (!document.hidden) dwellTimer = setTimeout(sendCursor, 250);
@@ -400,7 +402,6 @@ function startReader(article, updateToc, correctFragment) {
     correctFragment();
     if (restore()) return;
     update();
-    if (current) compare.showPage(current.page);
     connect();
   });
 }
@@ -417,7 +418,7 @@ if (reader) {
     compare = startCompare(reader, layout);
     layout.start(toc, compare);
     startReader(reader, toc.spy, correctFragment);
-    startAnnotations(reader);
+    startAnnotations(reader, compare);
   } else {
     // Static snapshots have no progress, cursor or event stream.
     const updateToc = startToc(reader);

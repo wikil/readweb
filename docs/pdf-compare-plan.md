@@ -1,6 +1,6 @@
 # ReadWeb 原 PDF 页面对照方案（Side-by-Side PDF Comparison & Bidirectional Sync）
 
-> **状态**：草稿（v2 待确认，2026-12-17；已通过 Claude Opus 5.5 High 只读源码独立评审并逐条吸收全部 5 项 P0、12 项 P1 及核心 P2 建议，评审原件见 `tmp/pdf-compare-opus-review.md`，渲染基准见 `local/experiments/2026-12-17_pdf-compare-hq-render-bench.md`；确认后按 Phase 1a → Phase 1b 实施）。
+> **状态**：已完成（2026-12-22，Phase 1a / 1b。Phase 2 留待后续迭代。三引擎验收记录见 `local/experiments/2026-12-22_pdf-compare-phase1b.md`，渲染基准见 `local/experiments/2026-12-17_pdf-compare-hq-render-bench.md`，评审原件见 `tmp/pdf-compare-opus-review.md`。）
 
 所属纲领：[docs/design.md](design.md) ｜ 技术规范：[docs/tech-spec.md](tech-spec.md) ｜ 前置基线：[docs/reading-experience-plan.md](reading-experience-plan.md)
 
@@ -223,9 +223,11 @@
 | **Phase 1b：双向联动与列表补齐** | • `models.py` / `normalize.py` / `blocks.html` / `render.py`：`ListItem.bbox` + `VERSION="10"` + `<li data-bbox>`；缝合段内嵌 `.page-marker` 输出 `data-next-bbox`；更新 `tests/fixtures/article.html`；<br>• `reader_compare.mjs`：空间索引（含列表项与缝合段）、统一 `FOCAL=0.22` + `stickyBlock` + 块内比例跟随、手动浏览暂停与 8s 静置新页恢复、反向点击（含扣留段与共享页 `@pN?y=` 跨章直达）、`Alt+Click` / `Shift+P`；<br>• `reader_annotations.mjs`：修复 `#note-tools` 委托防误建高亮，译文选区开放「原页」，合并覆盖层与 `rw-flash`。 | 1. 全交互链路 `<article>` `MutationObserver`（含属性）计数严格为 **0**（复用 `reader_annotations_browser.py:52` 探针）；<br>2. 反向点击跳至目标块后轻滚正文不回跳上一块；<br>3. 合成双栏 PDF 与参考文献列表页逐条双向命中；跨页缝合段两页均可双向命中；<br>4. 点击 `#note-tools`「原页」不创建高亮，译文选区可定位原页；<br>5. 共享边界页点击相邻章区域弹出 `@pN?y=` 直达链接；扣留段点击正确跳至占位；<br>6. 新增 `tests/reader_compare_browser.py`（Chromium / Firefox / WebKit 三引擎契约验收）。 |
 | **Phase 2（后续迭代）** | 基于服务端 `positioned_words`/`missing_run` 的精准漏识标注覆盖层；PDF 拖拽平移与桌面双击缩放；双栏态非模态 `popover` 目录抽屉；PDF 栏快捷「换引擎重解析本页」入口。 | 漏识标注在参考文献与图内文字页零误报 |
 
-**定稿开工同步清单**：
-- 将本文档顶部状态更新为 `进行中`，并同步修订 [docs/design.md](design.md) §2.5-4（原页回溯升级为“桌面右侧分栏并排对照 + 快捷/窄屏 `<dialog>`”）与 [docs/tech-spec.md](tech-spec.md) §2.1-2（补充右侧粘滞分栏与原生 `<dialog>` 复用约定）；
-- 实施完成后将三引擎验收与扫描/大图页补测沉淀至 `local/experiments/`，并将本文档状态更新为 `已完成`。
+**Phase 1 验收记录（2026-12-22）**
+
+- 已同步 [设计纲领](design.md) §2.5 和 [技术规范](tech-spec.md) §2.1。运行 `uv run --with playwright==1.66.0 python tests/reader_compare_browser.py chromium firefox webkit` 可复现对照契约。目录、标注、对照三个套件均已通过三个引擎，关闭态 Track A 离线回放通过。
+- 对照交互引起的正文 DOM 变更为 0。独立的渐进解锁场景核对服务端指定的占位替换，并在解锁后重新验证定位。Firefox 在原页边缘仍会传递滚轮事件，因此除 CSS 隔离外，在首尾边界拦截继续向外滚动的滚轮事件。
+- 译文测试使用模拟扩展节点和整页翻译标记。Playwright WebKit 已验证 Option 点击链接时阅读器不接管事件。本机 Safari 未启用远程自动化，原生 Safari 下载行为尚未实测。
 
 ---
 

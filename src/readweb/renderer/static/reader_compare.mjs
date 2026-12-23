@@ -1,6 +1,138 @@
-import { viewportPage } from "./reader_pages.mjs";
+import { focalY } from "./reader_layout.mjs";
+import { anchors, EXCLUDED_SELECTOR, originalBlock, TRANSLATION_SELECTOR, viewportPage } from "./reader_pages.mjs";
 
 const clamp = (n, min, max) => Math.max(min, Math.min(n, max));
+
+const BLOCK = "article > [id][data-page]";
+const translated = () => document.documentElement.matches(".translated-ltr,.translated-rtl");
+const box = value => value?.split(",").map(Number);
+const containsY = (rect, y) => rect.top <= y && y < rect.bottom;
+
+// Source order within a page is not spatial order (especially for columns).
+function nearest(entries, x, y) {
+  let best, distance = Infinity, area = Infinity;
+  for (const entry of entries ?? []) {
+    const [l, t, r, b] = entry.bbox;
+    const d = Math.hypot(x - clamp(x, l, r), y - clamp(y, t, b));
+    const size = (r - l) * (b - t);
+    if (d <= 0.03 + Number.EPSILON && (d < distance || (d === distance && size < area))) {
+      best = entry;
+      distance = d;
+      area = size;
+    }
+  }
+  return best;
+}
+
+function spatialIndex(article) {
+  const pages = new Map(), byBlock = new Map(), slots = new Map();
+  const markers = anchors(article);
+  function add(block, page, bbox, marker) {
+    const entry = { block, page, bbox, marker };
+    if (!byBlock.has(block)) byBlock.set(block, []);
+    byBlock.get(block).push(entry);
+    if (!bbox) return;
+    if (!pages.has(page)) pages.set(page, []);
+    pages.get(page).push(entry);
+  }
+  for (const block of article.querySelectorAll(BLOCK)) {
+    if (block.closest(EXCLUDED_SELECTOR)) continue;
+    const page = Number(block.dataset.page);
+    if (block.matches("ul,ol")) {
+      const items = [...block.querySelectorAll("li[data-bbox]")].filter(li => !li.closest(EXCLUDED_SELECTOR));
+      for (const item of items) add(item, page, box(item.dataset.bbox));
+      if (items.length) continue;
+    }
+    add(block, page, box(block.dataset.bbox));
+    if (block.matches("p")) {
+      for (const marker of block.querySelectorAll(".page-marker[data-next-bbox]")) {
+        if (!marker.closest(TRANSLATION_SELECTOR)) {
+          add(block, Number(marker.dataset.page), box(marker.dataset.nextBbox), marker);
+        }
+      }
+    }
+  }
+  for (const slot of article.querySelectorAll("article > section[data-slot]")) {
+    if (slot.closest(TRANSLATION_SELECTOR) || slot.dataset.slot.endsWith(":full")) continue;
+    for (const page of slot.dataset.pages.split(",").map(Number)) {
+      if (!slots.has(page)) slots.set(page, []);
+      slots.get(page).push(slot);
+    }
+  }
+
+  function atPoint(node, y, range) {
+    const el = node.nodeType === 1 ? node : node.parentElement;
+    const owner = el?.closest(BLOCK);
+    if (!owner) return;
+    const block = owner.closest(TRANSLATION_SELECTOR) ? originalBlock(article, owner.id) : owner;
+    let item = el.closest("li[data-bbox]");
+    if (item && !byBlock.has(item) && block?.matches("ol,ul")) {
+      // An extension can duplicate a list with all of its data attributes.
+      const bbox = item.dataset.bbox;
+      item = [...block.querySelectorAll("li[data-bbox]")].find(li =>
+        byBlock.has(li) && li.dataset.bbox === bbox);
+    }
+    const entries = byBlock.get(item) ?? byBlock.get(block);
+    if (!entries) return;
+    // For a selection, DOM order disambiguates both sides of a marker on
+    // the same line. Whole-page translation may reorder the marker itself.
+    let entry = entries[0], next;
+    if (!translated()) {
+      for (const part of entries.slice(1)) {
+        const after = range ? range.comparePoint(part.marker, 0) === -1
+          : y >= part.marker.getBoundingClientRect().top;
+        if (!after) { next = part; break; }
+        entry = part;
+      }
+    }
+    if (range) return entry;
+    const rect = entry.block.getBoundingClientRect();
+    const top = entry.marker?.getBoundingClientRect().top ?? rect.top;
+    const bottom = next?.marker.getBoundingClientRect().top ?? rect.bottom;
+    return { ...entry, t: clamp((y - top) / Math.max(1, bottom - top), 0, 1) };
+  }
+
+  function selection(range) {
+    const start = range.startContainer;
+    const node = start.nodeType === 1 ? start.childNodes[range.startOffset] ?? start : start;
+    const entry = atPoint(node, undefined, range);
+    if (entry && (entry.bbox || markers.get(entry.page)?.hasAttribute("data-source"))) return entry;
+  }
+
+  function focal() {
+    const rect = article.getBoundingClientRect(), y = focalY();
+    // Hit testing avoids measuring every paragraph on each scroll. Include
+    // elements behind non-modal popovers, and the innermost list item first.
+    for (const el of document.elementsFromPoint(rect.left + rect.width / 2, y)) {
+      if (!article.contains(el)) continue;
+      const entry = atPoint(el, y);
+      if (entry && containsY(entry.block.getBoundingClientRect(), y)) return entry;
+      const slot = el.closest(".slice-placeholder");
+      if (slot && !slot.closest(TRANSLATION_SELECTOR)) {
+        const crop = el.closest("img[data-bbox]");
+        const block = crop ?? slot;
+        const bounds = block.getBoundingClientRect();
+        const page = Number(crop?.dataset.page ?? slot.dataset.pages?.split(",")[0] ?? slot.id.slice(5));
+        return { block, page, bbox: box(crop?.dataset.bbox), t: clamp((y - bounds.top) / bounds.height, 0, 1) };
+      }
+    }
+  }
+
+  function hit(page, x, y) {
+    const entry = nearest(pages.get(page), x, y);
+    if (entry) return entry;
+    const held = slots.get(page);
+    if (held) {
+      const crops = held.flatMap(slot => [...slot.querySelectorAll('img[data-page="' + page + '"][data-bbox]')]
+        .filter(img => !img.closest(TRANSLATION_SELECTOR))
+        .map(block => ({ block, bbox: box(block.dataset.bbox) })));
+      return { page, held: true, ...(nearest(crops, x, y) ?? { block: held[0] }) };
+    }
+    const block = markers.get(page);
+    if (block?.matches(".slice-placeholder")) return { page, block, full: true };
+  }
+  return { atPoint, selection, focal, hit };
+}
 
 function imageUrl(root, page, [w, h], width) {
   const need = width * devicePixelRatio * (window.visualViewport?.scale ?? 1);
@@ -143,6 +275,12 @@ export function startCompare(article, controller) {
   const wide = matchMedia("(min-width: 60rem)");
   let layout = "closed", active = false, zoom = 1, fitMode = "width";
   let lastHeight, lastWidth, returnFocus, pinSnapshot;
+  const banner = viewer.querySelector(".pdf-follow");
+  const resume = banner.querySelector("button");
+  const prompt = viewer.querySelector(".pdf-prompt");
+  let index = spatialIndex(article);
+  let reading, stickyBlock, manualPage, lastBrowse, promptTimer, motion;
+  let highlighted, initialFollow, invalidated, webY = scrollY;
   let appliedTop, remainder = 0;
 
   function setAppearance(invert) {
@@ -181,9 +319,9 @@ export function startCompare(article, controller) {
     if (output.textContent !== text) output.textContent = text;
     flow.prune();
   }
-  viewport.addEventListener("scroll", updatePage, { passive: true });
 
   function position({ page, ny, nx = 0.5 }, x = viewport.clientWidth / 2, y = viewport.clientHeight / 2) {
+    stopMotion();
     const stage = flow.stageFor(page).getBoundingClientRect();
     const bounds = viewport.getBoundingClientRect();
     const top = viewport.scrollTop + stage.top - bounds.top + ny * stage.height - y;
@@ -225,7 +363,16 @@ export function startCompare(article, controller) {
     measure(state, x, y);
   }
   viewport.addEventListener("wheel", event => {
-    if (!(event.ctrlKey || event.metaKey) || !event.deltaY) return;
+    if (!event.deltaY) return;
+    if (!(event.ctrlKey || event.metaKey)) {
+      // Firefox can chain a wheel starting at the boundary to the window
+      // even with overscroll-behavior: contain. Leave in-page scrolling native.
+      const limit = viewport.scrollHeight - viewport.clientHeight;
+      if (event.deltaY < 0 ? viewport.scrollTop <= 0 : viewport.scrollTop >= limit - 0.5) {
+        event.preventDefault();
+      }
+      return;
+    }
     event.preventDefault();
     const rect = viewport.getBoundingClientRect();
     changeZoom(event.deltaY < 0 ? 0.1 : -0.1, "manual", event.clientX - rect.left, event.clientY - rect.top);
@@ -242,6 +389,10 @@ export function startCompare(article, controller) {
     returnFocus = null;
   }
   function hide() {
+    stopMotion();
+    highlighted = reading = stickyBlock = null;
+    showBanner();
+    prompt.hidden = true;
     active = false;
     if (viewer.parentElement === dialog) {
       closeDialog();
@@ -275,18 +426,197 @@ export function startCompare(article, controller) {
     else if (previous !== "closed") hide();
     else if (active && dialog.open) display(dialog, state); // Resize during quick peek.
     pinSnapshot = null;
+    initialFollow = !state && viewer.parentElement === panel && active;
   }
-  function openSource(link) {
-    const page = Number(link.dataset.source.match(/\/pages\/(\d+)/)?.[1] ??
-      link.closest("[data-page]")?.dataset.page);
-    if (!(page >= first && page <= last)) return false; // Single-page fallback.
+
+  document.addEventListener("readweb:layout", () => {
+    webY = scrollY;
+    if (!active || viewer.parentElement !== panel) return;
+    // Layout compensation emits its own window scroll. Preserve the viewer
+    // snapshot during dragging and migration; sample only on a fresh open.
+    if (initialFollow) {
+      initialFollow = false;
+      follow(true);
+    } else if (!reading) reading = index.focal() ?? viewportPage(article);
+  });
+
+  function highlight(entry) {
+    if (highlighted?.block === entry?.block && highlighted?.page === entry?.page &&
+        highlighted?.bbox === entry?.bbox) return;
+    highlighted = entry;
+    flow.highlightBbox(entry?.page, entry?.bbox);
+  }
+
+  function showBanner(page) {
+    if (manualPage === page && (!page || resume.dataset.page === String(reading.page))) return;
+    manualPage = page;
+    banner.hidden = !page;
+    if (!page) return;
+    banner.querySelector("span").textContent = "已手动浏览第 " + page + " 页 · ";
+    resume.textContent = "回到当前第 " + reading.page + " 页";
+    resume.dataset.page = reading.page;
+  }
+
+  function stopMotion() {
+    cancelAnimationFrame(motion);
+    motion = 0;
+  }
+
+  // A native smooth scroll would also emit untagged scroll events. Record
+  // the actual (rounded/clamped) offset of every frame we apply ourselves.
+  function center(page, ny, nx) {
+    stopMotion();
+    const from = viewport.scrollTop, left = viewport.scrollLeft;
+    const stage = flow.stageFor(page).getBoundingClientRect();
+    const bounds = viewport.getBoundingClientRect();
+    const dy = stage.top - bounds.top + ny * stage.height - viewport.clientHeight / 2;
+    const dx = stage.left - bounds.left + nx * stage.width - viewport.clientWidth / 2;
+    const start = performance.now();
+    function step(now) {
+      if (viewport.scrollTop !== appliedTop) return stopMotion();
+      const t = 1 - Math.pow(1 - clamp((now - start) / 160, 0, 1), 3);
+      viewport.scrollTop = from + dy * t;
+      viewport.scrollLeft = left + dx * t;
+      appliedTop = viewport.scrollTop;
+      remainder = 0;
+      motion = t < 1 ? requestAnimationFrame(step) : 0;
+    }
+    if (Math.abs(dy) > viewport.clientHeight * 2 || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      position({ page, ny, nx });
+    } else motion = requestAnimationFrame(step);
+  }
+
+  function follow(force = false) {
+    if (!active || viewer.parentElement !== panel) return;
+    const moved = scrollY !== webY;
+    webY = scrollY;
+    if (!force && !moved && !invalidated) return;
+    invalidated = false;
+    if (!force && stickyBlock?.isConnected && containsY(stickyBlock.getBoundingClientRect(), focalY())) return;
+    stickyBlock = null;
+    const entry = index.focal() ?? (force ? reading ?? viewportPage(article) : undefined);
+    if (!entry || !flow.stageFor(entry.page)) return;
+    const changed = reading?.page !== entry.page;
+    reading = entry;
+    if (manualPage && !force && !(moved && changed && performance.now() - lastBrowse >= 8000)) {
+      showBanner(manualPage);
+      return;
+    }
+    showBanner();
+    const { page, bbox, t = entry.page_offset ?? 0.5 } = entry;
+    const [l, top, r, bottom] = bbox ?? [0, 0, 1, 1];
+    const ny = top + t * (bottom - top), nx = (l + r) / 2;
+    const stage = flow.stageFor(page).getBoundingClientRect();
+    const bounds = viewport.getBoundingClientRect();
+    const relative = (stage.top - bounds.top + ny * stage.height) / viewport.clientHeight;
+    const newPage = highlighted?.page !== page;
+    const newBlock = highlighted?.block !== entry.block;
+    highlight(entry);
+    if (force || changed || newPage || relative < 0.2 || relative > 0.8) {
+      if (force) position({ page, ny, nx });
+      else if (!motion || changed || newPage || newBlock) center(page, ny, nx);
+    }
+  }
+
+  viewport.addEventListener("scroll", () => {
+    updatePage();
+    if (!active || viewport.scrollTop === appliedTop) return;
+    stopMotion();
+    appliedTop = viewport.scrollTop;
+    remainder = 0;
+    lastBrowse = performance.now();
+    if (viewer.parentElement !== panel || !reading) return;
+    const page = flow.pageAt(viewport.getBoundingClientRect().top + viewport.clientHeight / 2);
+    if (manualPage || page !== reading.page) showBanner(page);
+  }, { passive: true });
+  for (const type of ["wheel", "touchmove", "keydown", "pointerdown"]) {
+    viewport.addEventListener(type, () => {
+      stopMotion();
+      if (manualPage) lastBrowse = performance.now();
+    }, { passive: true });
+  }
+  resume.addEventListener("click", () => {
+    showBanner();
+    follow(true);
+  });
+  document.addEventListener("readweb:unlocked", () => {
+    index = spatialIndex(article);
+    invalidated = true;
+    if (stickyBlock && !stickyBlock.isConnected) {
+      stickyBlock = null;
+      prompt.hidden = true;
+    }
+  });
+
+  function locate(entry) {
+    if (!entry || !(entry.page >= first && entry.page <= last)) return false;
     if (!active) display(dialog);
-    const bbox = link.dataset.bbox?.split(",").map(Number);
-    flow.highlightBbox(page, bbox);
+    stickyBlock = null;
+    showBanner();
+    prompt.hidden = true;
+    highlight(entry);
+    const { page, bbox } = entry;
     if (bbox) showPage(page, (bbox[1] + bbox[3]) / 2, (bbox[0] + bbox[2]) / 2);
     else showPage(page);
     return true;
   }
+
+  function openSource(link) {
+    const page = Number(link.dataset.source.match(/\/pages\/(\d+)/)?.[1] ??
+      link.closest("[data-page]")?.dataset.page);
+    return locate({ page, bbox: box(link.dataset.bbox || link.dataset.nextBbox) });
+  }
+  article.addEventListener("click", event => {
+    if (!event.altKey || event.detail !== 1 || event.defaultPrevented ||
+        event.target.closest("a,button,[data-source]")) return;
+    locate(index.atPoint(event.target, event.clientY));
+  });
+
+  function message(text, href) {
+    prompt.replaceChildren(text);
+    if (href) {
+      const link = document.createElement("a");
+      link.href = href;
+      link.textContent = "前往对应章节";
+      prompt.append(link);
+    }
+    prompt.hidden = false;
+    clearTimeout(promptTimer);
+    promptTimer = setTimeout(() => { prompt.hidden = true; }, 6000);
+  }
+
+  viewport.addEventListener("click", event => {
+    const stage = event.target.closest(".pdf-page-stage");
+    if (!stage) return;
+    const page = Number(stage.dataset.page);
+    const rect = stage.getBoundingClientRect();
+    const x = clamp((event.clientX - rect.left) / rect.width, 0, 1);
+    const y = clamp((event.clientY - rect.top) / rect.height, 0, 1);
+    const entry = index.hit(page, x, y);
+    prompt.hidden = true;
+    if (!entry) {
+      if ((page === first && panel.dataset.sharedStart === "true") ||
+          (page === last && panel.dataset.sharedEnd === "true")) {
+        message("该区域可能属于相邻章节，", "/read/" + article.dataset.doc + "/@p" + page + "?y=" + y.toFixed(4));
+      }
+      return;
+    }
+    stopMotion();
+    showBanner();
+    if (viewer.parentElement === dialog) close();
+    else highlight(entry);
+    const target = entry.marker ?? entry.block;
+    reading = { ...entry, t: y };
+    stickyBlock = target;
+    const bounds = target.getBoundingClientRect();
+    const offset = entry.full ? y * bounds.height : 8;
+    window.scrollBy({ top: bounds.top + offset - focalY(), behavior: "instant" });
+    const notice = entry.held ? "该段等待相邻页解析" : "";
+    if (active && notice) message(notice);
+    document.dispatchEvent(new CustomEvent("readweb:emphasize", {
+      detail: { block: entry.block, notice: active ? "" : notice },
+    }));
+  });
 
   function close() {
     if (layout === "closed") hide();
@@ -336,15 +666,22 @@ export function startCompare(article, controller) {
   const shortcut = document.querySelector("#rail-shortcut");
   document.addEventListener("keydown", event => {
     if (event.code !== "KeyP" || !shortcut.checked || event.defaultPrevented ||
-        event.repeat || event.isComposing || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey ||
+        event.repeat || event.isComposing || event.metaKey || event.altKey || event.ctrlKey ||
         !(event.target instanceof Element) || event.target.isContentEditable ||
         event.target.closest("input,textarea,select,[role=textbox]") || document.querySelector("dialog[open]")) return;
     event.preventDefault();
-    controller.setCompareOpen(layout === "closed");
+    if (event.shiftKey) locate(index.focal());
+    else controller.setCompareOpen(layout === "closed");
   });
 
   return {
-    setLayout, snapshot, openSource, showPage, highlightBbox: flow.highlightBbox,
-    getViewport: () => viewport, getStage: flow.stageFor,
+    setLayout, snapshot, openSource, follow,
+    selection: range => index.selection(range),
+    // Near the bottom of an unparsed page, the *next* page can occupy
+    // most of the window. Keep the requested page first in the parser queue.
+    get pendingPage() {
+      if (reading?.full && stickyBlock?.isConnected &&
+          containsY(stickyBlock.getBoundingClientRect(), focalY())) return reading.page;
+    },
   };
 }

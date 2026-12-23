@@ -89,7 +89,7 @@ try {
     <p class="rail-hint">请在阅读工作台中查看笔记。</p>
     {% endif %}
   </div>
-  <label class="rail-shortcut"><input type="checkbox" id="rail-shortcut"> 使用 T 键开关侧栏{% if workbench %}，P 键开关原页对照{% endif %}</label>
+  <label class="rail-shortcut"><input type="checkbox" id="rail-shortcut"> 使用 T 键开关侧栏{% if workbench %}，P 键开关原页对照，Shift + P 定位原页{% endif %}</label>
 </aside>
 <dialog class="rail-drawer notranslate" translate="no" lang="zh-CN" aria-label="目录与笔记"></dialog>
 <main>{% if workbench %}<div class="chapter-heading">
@@ -127,6 +127,8 @@ try {
       </div>
       <button type="button" data-action="close" aria-label="关闭原页对照">关闭</button>
     </div>
+    <div class="pdf-follow" role="status" hidden><span></span><button type="button"></button></div>
+    <div class="pdf-prompt" role="status" hidden></div>
     <div class="pdf-viewport" tabindex="0" role="region" aria-label="本章原页"></div>
   </div>
 </aside>
@@ -141,11 +143,11 @@ try {
 {%- endmacro %}
 <div id="note-overlay" aria-hidden="true" translate="no"></div>
 <div id="note-toast" role="status" lang="zh-CN" translate="no" hidden></div>
-<div popover="auto" id="note-tools" class="note-popover notranslate" role="toolbar" aria-label="添加高亮" lang="zh-CN" translate="no">
-  <div class="note-actions">{{ colors() }}<button type="button" id="add-note">写笔记</button></div>
+<div popover="auto" id="note-tools" class="note-popover notranslate" role="toolbar" aria-label="选区操作" lang="zh-CN" translate="no">
+  <div class="note-actions">{{ colors() }}<button type="button" class="note-source">原页</button><button type="button" id="add-note">写笔记</button></div>
 </div>
 <div popover="auto" id="note-editor" class="note-popover notranslate" role="dialog" aria-label="编辑笔记" lang="zh-CN" translate="no">
-  <div class="note-actions">{{ colors() }}<button type="button" id="delete-note">删除</button><button type="button" id="close-note" aria-label="关闭编辑">×</button></div>
+  <div class="note-actions">{{ colors() }}<button type="button" class="note-source">原页</button><button type="button" id="delete-note">删除</button><button type="button" id="close-note" aria-label="关闭编辑">×</button></div>
   <blockquote></blockquote>
   <textarea rows="4" maxlength="20000" aria-label="笔记内容" placeholder="写下想法…"></textarea>
   <div class="note-actions"><output role="status"></output><button type="button" id="save-note">保存</button></div>
