@@ -119,6 +119,7 @@ class TableBlock(BlockBase):
 
 class ListItem(BaseModel):
     runs: list[InlineRun]
+    bbox: BBox | None = None
     children: list["ListItem"] = []
 
 
