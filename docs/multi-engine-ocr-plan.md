@@ -271,6 +271,8 @@ class AppConfig(BaseModel):
 
 ### 6.2 前端设置弹窗（`library.html` + `workbench.js`）
 
+> **说明**：本节描述的双下拉设置弹窗交互已被 [docs/ui-ux-redesign-plan.md](ui-ux-redesign-plan.md) 中的统一卡片式「识别服务」对话框（`_engine_dialog.html` + `engine_settings.mjs`）取代，仅供历史溯源。
+
 继续保持零构建框架、原生 `<dialog>` + Vanilla JS：
 - 弹窗顶部增加「默认解析引擎」下拉框（列出已启用引擎 + 本地可用引擎）；
 - 远程引擎配置区增加「服务提供方」选择器（`OXR API` / `DeepSeek OCR`），切换时动态填充对应 Provider 的配置、默认 URL、并发上限、密钥必填状态与隐私/计费说明；

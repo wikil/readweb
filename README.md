@@ -50,9 +50,9 @@ uv run readweb
 
 This launches the local web workbench (default `http://127.0.0.1:8000`) and opens it in your browser:
 
-1. **Import a PDF**: Drag and drop a PDF onto the bookshelf for instant table of contents and page previews.
-2. **Configure a Parser Engine**: Open **Engine Settings** (`引擎设置`) in the top right, confirm the privacy notice, test the connection, and save.
-3. **Start Reading**: Open any chapter — unparsed pages show their original scan immediately and unlock into flowing web prose as you read.
+1. **Import a PDF**: Drag and drop one or more PDFs anywhere onto the bookshelf window (or click **`+ 导入 PDF`**) for instant table of contents and page previews. Single-chapter papers jump straight into the reader; multi-chapter books open an overview contents page.
+2. **Enable a Recognition Service**: Click the prominent **service status capsule** in the top bar (on the bookshelf it opens a **quick-switcher dropdown** with one-click switching for ready services and a **Configure & Manage** entry; inside the reader it opens the card-based dialog in-place) — choose **`免费云端识别 (OXR)`** (free, no key; card explicitly notes that the provider may use sent pages to improve its models) or **DeepSeek OCR** (pay-per-page API key) and confirm in one step.
+3. **Start Reading**: Unparsed pages show their original scan immediately and unlock into flowing web prose as you read. Use the single-tier reader bar to click the page number to jump (`G`), toggle the original PDF page pane (`原页`, `P`), adjust theme / font size / measure (`Aa`), run page/chapter commands or switch a book's future service (`⋯`), and continue seamlessly with the bottom prev/next chapter pager.
 
 > Data is stored in your OS user data directory by default. Override it with `--store <dir>` or `READWEB_STORE`. Use `uv run readweb serve --port 8765 --no-open` to change the port or disable auto-opening the browser.
 
@@ -102,6 +102,7 @@ uv run pyright
 
 - [Architecture & North Star](docs/design.md) — Vision, Progressive Unlock, and browser-ecosystem principles
 - [Tech Stack & Design Spec](docs/tech-spec.md) — Rendering contract, typography, and architecture conventions
+- [UI/UX Redesign Plan](docs/ui-ux-redesign-plan.md) — Redesigned bookshelf, card-based service setup, and single-tier reader workbench
 - [v2 Plan](docs/v2-plan.md) · [v2 Acceptance](docs/spikes/v2-acceptance.md) · [v1 Acceptance](docs/spikes/v1-acceptance.md)
 
 ## License
