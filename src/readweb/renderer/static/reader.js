@@ -4,10 +4,12 @@ import { startAnnotations } from "./reader_annotations.mjs";
 import { startToc } from "./reader_toc.mjs";
 
 const dialog = document.querySelector("#original-dialog");
+let compare;
 document.addEventListener("click", (event) => {
   const link = event.target.closest("[data-source]");
   if (!link) return;
   event.preventDefault();
+  if (compare?.openSource(link)) return;
   dialog.querySelector("img").src = link.dataset.source;
   const box = dialog.querySelector(".original span");
   box.hidden = !link.dataset.bbox;
@@ -47,8 +49,9 @@ function startReader(article, updateToc, correctFragment) {
   const slug = article.dataset.chapter;
   const base = "/api/docs/" + doc;
   const client = globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2);
-  const labels = JSON.parse(article.dataset.pageLabels);
-  const first = Number(article.dataset.startPage);
+  const pages = document.querySelector("#pdf-compare").dataset;
+  const labels = JSON.parse(pages.pageLabels);
+  const first = Number(pages.startPage);
   const storageKey = "readweb-progress:" + doc;
   const output = document.querySelector("#current-page");
   const notice = document.querySelector("#reader-notice");
@@ -119,7 +122,8 @@ function startReader(article, updateToc, correctFragment) {
     if (!document.hidden) dwellTimer = setTimeout(sendCursor, 250);
   }
 
-  function scrolled() {
+  function scrolled(event) {
+    if (event.target.closest?.("#pdf-compare, #original-dialog")) return;
     lastScroll = performance.now();
     if (!frame) frame = requestAnimationFrame(update);
     planUnlock();
@@ -396,19 +400,27 @@ function startReader(article, updateToc, correctFragment) {
     correctFragment();
     if (restore()) return;
     update();
+    if (current) compare.showPage(current.page);
     connect();
   });
 }
 
 const reader = document.querySelector(".reader-shell article");
 if (reader) {
-  const updateToc = startToc(reader);
   const correctFragment = watchFragments(reader);
   if (reader.dataset.doc) {
-    startReader(reader, updateToc, correctFragment);
+    const [{ createLayout }, { startCompare }] = await Promise.all([
+      import("./reader_layout.mjs"), import("./reader_compare.mjs"),
+    ]);
+    const layout = createLayout(reader);
+    const toc = startToc(reader, layout);
+    compare = startCompare(reader, layout);
+    layout.start(toc, compare);
+    startReader(reader, toc.spy, correctFragment);
     startAnnotations(reader);
   } else {
     // Static snapshots have no progress, cursor or event stream.
+    const updateToc = startToc(reader);
     requestAnimationFrame(correctFragment);
     let frame = 0;
     addEventListener("scroll", () => {
