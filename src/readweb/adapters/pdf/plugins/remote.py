@@ -36,6 +36,33 @@ def _retry_after(value: str) -> float | None:
         return None
 
 
+def classify_probe_error(exc: Exception) -> tuple[str, str]:
+    """Map probe exceptions to structured reason codes and reader-friendly Chinese messages."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        code = exc.response.status_code
+        if code in {401, 403}:
+            return "auth_invalid", "密钥无效或没有权限，请核对后重新填写"
+        if code == 402:
+            return "insufficient_balance", "账户余额不足，请充值后再试"
+        if code == 429:
+            return "rate_limited", "请求过于频繁，请稍后再试"
+        if code in {408, 502, 503, 504}:
+            return "network_error", "服务暂时不可用或响应超时，请稍后再试"
+        return "invalid_response", "服务返回异常结果，请检查服务地址或密钥后重试"
+    if isinstance(exc, (httpx.TransportError, OSError)):
+        return "network_error", "网络连接失败或超时，请检查网络和服务地址"
+    if isinstance(exc, ProbeEndpointError):
+        return "invalid_endpoint", "服务地址无效，请检查后重试"
+    if isinstance(exc, RemoteError):
+        detail = str(exc).lower()
+        if "missing" in detail and "key" in detail:
+            return "auth_invalid", "请先填写并保存 API 密钥"
+        if exc.kind == "config":
+            return "auth_invalid", "密钥无效、权限不足或配额已用尽，请检查服务设置"
+        return "invalid_response", "服务返回的数据格式无法识别，请检查服务地址"
+    return "invalid_response", "服务返回的数据格式无法识别，请检查服务地址"
+
+
 def failure(exc: Exception) -> dict:
     if isinstance(exc, httpx.HTTPStatusError):
         code = exc.response.status_code
@@ -127,7 +154,7 @@ class RemoteParser(BasePdfParser):
             **fields,
         )
 
-    def test_connection(self) -> tuple[bool, str]:
+    def probe_connection(self) -> tuple[bool, str, str]:
         try:
             request = self._request()
             with httpx.Client(
@@ -141,8 +168,15 @@ class RemoteParser(BasePdfParser):
             # Preserve the API's distinction between rejected targets and DNS failures.
             raise
         except (httpx.HTTPError, RemoteError, ValueError, TypeError, KeyError) as exc:
-            return False, failure(exc)["error"]
-        return ok, "连接成功" if ok else "服务未能解析测试图片"
+            reason, message = classify_probe_error(exc)
+            return False, reason, message
+        if ok:
+            return True, "ok", "连接成功"
+        return False, "invalid_response", "服务未能解析测试图片，请检查服务地址或稍后再试"
+
+    def test_connection(self) -> tuple[bool, str]:
+        ok, _reason, message = self.probe_connection()
+        return ok, message
 
     def _result(self, response, number, requested, start):
         return PageResult(

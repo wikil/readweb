@@ -286,7 +286,7 @@ def test_switch_and_revoke_are_scoped_to_provider(tmp_path, monkeypatch):
             other = await upload(client, FIXTURES / "rotated.pdf")
             page = await client.get(f"/read/{doc}/full")
             for name in (OX, DS):
-                assert f'value="{name}"' in page.text
+                assert f'"id": "{name}"' in page.text
 
             async def switch(engine, n=None):
                 response = await client.post(
@@ -323,7 +323,7 @@ def test_switch_and_revoke_are_scoped_to_provider(tmp_path, monkeypatch):
             await eventually(lambda: load_ready_slice(ds, 2))
             state = Store.read_state(tmp_path / doc)
             assert state.namespace_for(1) == state.namespace_for(2) == ds.name
-            assert state.render_gen > before.render_gen
+            assert state.render_gen == before.render_gen
 
     asyncio.run(run())
 

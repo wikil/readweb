@@ -411,6 +411,7 @@ class CursorScheduler:
             job.owners[client] = rank
         if self.runner is None:
             self.runner = asyncio.create_task(self._run())
+        self.notify(meta.doc_id)
         self.wakeup.set()
         return True
 
@@ -536,6 +537,7 @@ class CursorScheduler:
                     continue
                 self.pending.pop(job.key)
                 self.active[job.key, job.generation] = job
+                self.notify(job.meta.doc_id)
                 task = asyncio.create_task(self._execute(job))
                 self.tasks[job.key, job.generation] = task
                 task.add_done_callback(partial(self._finished, job))

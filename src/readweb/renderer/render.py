@@ -437,6 +437,17 @@ def chapter_html(
     state=None,
     workbench=False,
     engines=(),
+    prev_chapter=None,
+    next_chapter=None,
+    engine_settings=None,
+    engine_status=None,
+    doc_engine="",
+    doc_engine_label="",
+    doc_engine_price_per_1k=None,
+    doc_engine_price_label="",
+    engine_providers=(),
+    chapter_stats=None,
+    auth_enabled=False,
 ):
     book = book_toc(meta)
     items, render, index = chapter_content(
@@ -481,6 +492,17 @@ def chapter_html(
         if state.progress
         else None,
         workbench=workbench,
+        prev_chapter=prev_chapter,
+        next_chapter=next_chapter,
+        engine_settings=engine_settings,
+        engine_status=engine_status,
+        doc_engine=doc_engine,
+        doc_engine_label=doc_engine_label,
+        doc_engine_price_per_1k=doc_engine_price_per_1k,
+        doc_engine_price_label=doc_engine_price_label,
+        engine_providers=list(engine_providers),
+        chapter_stats=chapter_stats,
+        auth_enabled=auth_enabled,
     )
 
 

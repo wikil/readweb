@@ -39,7 +39,9 @@ from readweb.adapters.pdf.adapter import (
     page_image,
 )
 from readweb.adapters.pdf.links import load as load_links
+from readweb.adapters.pdf.plugins.remote import ProbeEndpointError, RemoteParser
 from readweb.adapters.pdf.textlayer import language_for_chapter, probe_with_languages
+from readweb.adapters.pdf.textlayer import load as load_textlayer
 from readweb.core import annotations as ann
 from readweb.core.config import (
     SettingsUpdate,
@@ -57,6 +59,7 @@ from readweb.renderer.flow import (
     resolve_page_chapter,
 )
 from readweb.renderer.render import (
+    book_toc,
     chapter_html,
     chapter_inputs,
     env,
@@ -65,7 +68,12 @@ from readweb.renderer.render import (
 )
 
 from .auth import Security
-from .engines import ENGINE_NAMES, PROVIDERS, EngineRegistry
+from .engines import (
+    ENGINE_NAMES,
+    PROVIDERS,
+    EngineRegistry,
+    engine_price,
+)
 
 
 class EngineTest(BaseModel):
@@ -85,6 +93,15 @@ class Reparse(BaseModel):
     engine: str | None = None
     action: Literal["retry", "remaining", "switch"] = "retry"
     limit: int = Field(default=8, ge=1, le=5000)
+
+
+class DocEngineUpdate(BaseModel):
+    engine: str = Field(min_length=1, max_length=100)
+
+
+class MigrateEngines(BaseModel):
+    target_engine: str | None = None
+    doc_ids: list[str] | None = None
 
 
 def _event(kind, payload):
@@ -282,6 +299,102 @@ def create_app(
             raise HTTPException(404)
         return chapter
 
+    def describe_settings(config=None):
+        cfg = config if config is not None else load_config(root)
+        return registry.describe(
+            cfg, error_namespaces=scheduler.engine_config_errors.keys()
+        )
+
+    def doc_note_count(directory: Path) -> int:
+        try:
+            return len(ann.AnnotationStore.read(directory).annotations)
+        except ValueError:
+            return 0
+
+    def effective_doc_engine(directory: Path, state) -> str:
+        ns = state.active_engine
+        if ns:
+            return ns.split("@", 1)[0]
+        default = engine_for(directory, "")
+        return default.info.name if default else ""
+
+    def doc_engine_summary(default_engine_id: str) -> dict:
+        mismatched_ids: list[str] = []
+        mismatched_labels: set[str] = set()
+        for path in sorted(root.glob("*/meta.json")):
+            doc_id = path.parent.name
+            if doc_id in scheduler.tombstones or not re.fullmatch(
+                "[a-f0-9]{12}", doc_id
+            ):
+                continue
+            state = Store.read_state(path.parent)
+            if not state.active_engine:
+                continue
+            current_id = state.active_engine.split("@", 1)[0]
+            if current_id != default_engine_id:
+                mismatched_ids.append(doc_id)
+                mismatched_labels.add(ENGINE_NAMES.get(current_id, current_id))
+        return {
+            "mismatched": len(mismatched_ids),
+            "mismatched_labels": sorted(mismatched_labels),
+            "doc_ids": mismatched_ids,
+        }
+
+    def switch_document_engine(directory: Path, meta: DocumentMeta, target_spec):
+        target_ns = target_spec.info.namespace
+        target_id = target_spec.info.name
+        with scheduler.document_lock(meta.doc_id):
+            if meta.doc_id in scheduler.tombstones or not (
+                directory / "meta.json"
+            ).is_file():
+                raise HTTPException(404)
+            state = Store.read_state(directory)
+            old_ns = state.active_engine
+            if old_ns == target_ns:
+                return {
+                    "doc_id": meta.doc_id,
+                    "active_engine": target_ns,
+                    "engine": target_id,
+                    "label": ENGINE_NAMES.get(target_id, target_id),
+                    "preserved_pages": 0,
+                    "changed": False,
+                }
+            preserved: dict[int, str] = {}
+            if old_ns:
+                old_dir = directory / "engines" / old_ns
+                for n in range(1, meta.page_count + 1):
+                    if n in state.page_overrides:
+                        continue
+                    sl = load_ready_slice(old_dir, n)
+                    if sl is not None and sl.status == "ok":
+                        preserved[n] = old_ns
+
+            def apply_switch(latest):
+                latest.page_overrides.update(preserved)
+                latest.active_engine = target_ns
+
+            Store.update_state(directory, apply_switch)
+        return {
+            "doc_id": meta.doc_id,
+            "active_engine": target_ns,
+            "engine": target_id,
+            "label": ENGINE_NAMES.get(target_id, target_id),
+            "preserved_pages": len(preserved),
+            "changed": True,
+        }
+
+    def last_activity_ts(meta_path: Path, state) -> float:
+        candidates = []
+        if state.last_opened_at is not None:
+            candidates.append(state.last_opened_at.timestamp())
+        if state.progress is not None and state.progress.updated_at is not None:
+            candidates.append(state.progress.updated_at.timestamp())
+        try:
+            candidates.append(meta_path.stat().st_mtime)
+        except OSError:
+            pass
+        return max(candidates, default=0.0)
+
     def resume_url(directory, meta, state):
         if p := state.progress:
             if 1 <= p.page <= meta.page_count:
@@ -296,6 +409,7 @@ def create_app(
     @app.get("/", response_class=HTMLResponse)
     def library():
         cards = []
+        unparsed_total = 0
         for path in sorted(root.glob("*/meta.json")):
             if path.parent.name in scheduler.tombstones or not re.fullmatch(
                 "[a-f0-9]{12}", path.parent.name
@@ -306,15 +420,76 @@ def create_app(
             except FileNotFoundError:
                 continue
             state = Store.read_state(path.parent)
+            ready_count = len(ready_pages(path.parent, meta, state))
+            unparsed_total += max(0, meta.page_count - ready_count)
+            single = len(meta.chapters) == 1
+            entry_url = (
+                f"/read/{meta.doc_id}/{meta.chapters[0].slug}"
+                if single
+                else f"/read/{meta.doc_id}"
+            )
+            progress = state.progress
+            has_progress = progress is not None and 1 <= progress.page <= meta.page_count
+            read_page = progress.page if has_progress else 0
+            read_label = (
+                (meta.pages[read_page - 1].label or str(read_page))
+                if has_progress
+                else ""
+            )
+            read_chapter_title = ""
+            if has_progress:
+                matched_ch = next(
+                    (c for c in meta.chapters if c.slug == progress.chapter_slug),
+                    None,
+                )
+                read_chapter_title = matched_ch.title if matched_ch else ""
+            doc_eng = effective_doc_engine(path.parent, state)
             cards.append(
                 {
                     "meta": meta,
                     "state": state,
-                    "ready": len(ready_pages(path.parent, meta, state)),
+                    "ready": ready_count,
                     "resume": resume_url(path.parent, meta, state),
+                    "entry_url": entry_url,
+                    "is_single_chapter": single,
+                    "chapter_count": len(meta.chapters),
+                    "has_progress": has_progress,
+                    "read_page": read_page,
+                    "read_label": read_label,
+                    "read_chapter_title": read_chapter_title,
+                    "read_percent": (
+                        min(100, round(read_page / meta.page_count * 100))
+                        if has_progress and meta.page_count
+                        else 0
+                    ),
+                    "parsed_percent": (
+                        min(100, round(ready_count / meta.page_count * 100))
+                        if meta.page_count
+                        else 0
+                    ),
+                    "note_count": doc_note_count(path.parent),
+                    "doc_engine": doc_eng,
+                    "doc_engine_label": ENGINE_NAMES.get(doc_eng, doc_eng)
+                    if doc_eng
+                    else "",
+                    "last_activity": last_activity_ts(path, state),
                 }
             )
-        return env.get_template("library.html").render(documents=cards)
+        cards.sort(key=lambda c: c["last_activity"], reverse=True)
+        spotlight = (
+            next((c for c in cards if c["has_progress"]), None)
+            if len(cards) >= 2
+            else None
+        )
+        engine_settings = describe_settings()
+        return env.get_template("library.html").render(
+            documents=cards,
+            spotlight=spotlight,
+            auth_enabled=security.private,
+            engine_settings=engine_settings,
+            engine_status=engine_settings["engine_status"],
+            unparsed_total=unparsed_total,
+        )
 
     @app.post("/api/docs", status_code=201)
     async def upload(request: Request):
@@ -371,10 +546,18 @@ def create_app(
                 meta = await anyio.to_thread.run_sync(publish)
                 scheduler.tombstones.discard(doc_id)
                 scheduler.index_document(directory, meta)
+            single = len(meta.chapters) == 1
             return {
                 "doc_id": doc_id,
+                "title": meta.title,
                 "page_count": meta.page_count,
-                "url": f"/read/{doc_id}",
+                "chapter_count": len(meta.chapters),
+                "single_chapter": single,
+                "url": (
+                    f"/read/{doc_id}/{meta.chapters[0].slug}"
+                    if single
+                    else f"/read/{doc_id}"
+                ),
             }
         except PageLimitExceeded:
             raise HTTPException(413, "PDF 超出页数限制") from None
@@ -575,6 +758,10 @@ def create_app(
     @app.get("/read/{doc_id}", response_class=HTMLResponse)
     def contents(doc_id: str):
         directory, meta = doc(doc_id)
+        if len(meta.chapters) == 1:
+            return RedirectResponse(
+                f"/read/{doc_id}/{meta.chapters[0].slug}", status_code=302
+            )
         state = Store.read_state(directory)
         pages = ready_pages(directory, meta, state)
         counts = {
@@ -588,11 +775,70 @@ def create_app(
             )
             for c in meta.chapters
         }
+        progress = state.progress
+        has_progress = progress is not None and 1 <= progress.page <= meta.page_count
+        current_chapter_slug = progress.chapter_slug if has_progress else None
+        current_chapter = (
+            next((c for c in meta.chapters if c.slug == current_chapter_slug), None)
+            if has_progress
+            else None
+        )
+        current_page = progress.page if has_progress else None
+        current_page_label = (
+            (meta.pages[current_page - 1].label or str(current_page))
+            if has_progress and current_page
+            else ""
+        )
+        chapter_progress = {
+            c.slug: {
+                "ready": counts[c.slug],
+                "total": max(1, c.end_page - c.start_page + 1),
+                "percent": min(
+                    100,
+                    round(counts[c.slug] / max(1, c.end_page - c.start_page + 1) * 100),
+                ),
+                "is_current": c.slug == current_chapter_slug,
+            }
+            for c in meta.chapters
+        }
+        book = book_toc(meta)
+        chapter_sections: dict[str, list[dict]] = {c.slug: [] for c in meta.chapters}
+        chapter_titles = {c.slug: c.title for c in meta.chapters}
+        for entry in book:
+            if entry.slug not in chapter_sections:
+                continue
+            if entry.level <= 1 and entry.title == chapter_titles.get(entry.slug):
+                continue
+            lbl = meta.pages[entry.page - 1].label or str(entry.page)
+            chapter_sections[entry.slug].append(
+                {
+                    "title": entry.title,
+                    "page": entry.page,
+                    "label": lbl,
+                    "level": entry.level,
+                    "url": f"/read/{doc_id}/{entry.slug}#page-{entry.page}",
+                }
+            )
+        engine_settings = describe_settings()
         return env.get_template("contents.html").render(
             meta=meta,
             counts=counts,
             ranges=ranges,
             resume=resume_url(directory, meta, state),
+            state=state,
+            total_ready=len(pages),
+            note_count=doc_note_count(directory),
+            has_progress=has_progress,
+            current_chapter_slug=current_chapter_slug,
+            current_chapter_title=current_chapter.title if current_chapter else "",
+            current_page=current_page,
+            current_page_label=current_page_label,
+            chapter_progress=chapter_progress,
+            chapter_sections=chapter_sections,
+            book=book,
+            engine_settings=engine_settings,
+            engine_status=engine_settings["engine_status"],
+            auth_enabled=security.private,
         )
 
     @app.get("/read/{doc_id}/{slug}", response_class=HTMLResponse)
@@ -606,6 +852,51 @@ def create_app(
             )
         chapter = chapter_for(meta, slug)
         state, inputs = snapshot(directory, meta, chapter)
+        slices, _index, ns_by_page, ocr_by_page = inputs
+        idx = meta.chapters.index(chapter)
+
+        def chapter_link(ch):
+            start_lbl = meta.pages[ch.start_page - 1].label or str(ch.start_page)
+            end_lbl = meta.pages[ch.end_page - 1].label or str(ch.end_page)
+            return {
+                "slug": ch.slug,
+                "title": ch.title,
+                "range_label": (
+                    f"{start_lbl}"
+                    if start_lbl == end_lbl
+                    else f"{start_lbl}–{end_lbl}"
+                ),
+                "url": f"/read/{doc_id}/{ch.slug}",
+            }
+
+        prev_chapter = chapter_link(meta.chapters[idx - 1]) if idx > 0 else None
+        next_chapter = (
+            chapter_link(meta.chapters[idx + 1])
+            if idx + 1 < len(meta.chapters)
+            else None
+        )
+        config = load_config(root)
+        engine_settings = describe_settings(config)
+        doc_eng = effective_doc_engine(directory, state)
+        price_lbl, price_val = engine_price(doc_eng)
+        chapter_pages = range(chapter.start_page, chapter.end_page + 1)
+        parsed_pages = sum(
+            1 for n in chapter_pages if n in slices and slices[n].status == "ok"
+        )
+        failed_pages = sum(
+            1
+            for n in chapter_pages
+            if (n in slices and slices[n].status == "failed")
+            or scheduler.status.get((doc_id, ns_by_page.get(n, ""), n))
+            in {"transient_failed", "fatal_failed", "engine_config_error"}
+        )
+        total_pages = chapter.end_page - chapter.start_page + 1
+        chapter_stats = {
+            "total_pages": total_pages,
+            "parsed_pages": parsed_pages,
+            "remaining_pages": max(0, total_pages - parsed_pages - failed_pages),
+            "failed_pages": failed_pages,
+        }
         return chapter_html(
             directory,
             meta,
@@ -614,6 +905,19 @@ def create_app(
             state=state,
             workbench=True,
             engines=registry.available(directory),
+            prev_chapter=prev_chapter,
+            next_chapter=next_chapter,
+            engine_settings=engine_settings,
+            engine_status=engine_settings["engine_status"],
+            doc_engine=doc_eng,
+            doc_engine_label=ENGINE_NAMES.get(doc_eng, doc_eng) if doc_eng else "",
+            doc_engine_price_per_1k=price_val,
+            doc_engine_price_label=price_lbl,
+            engine_providers=registry.available_providers(
+                directory, config, scheduler.engine_config_errors.keys()
+            ),
+            chapter_stats=chapter_stats,
+            auth_enabled=security.private,
         )
 
     @app.get("/api/docs/{doc_id}/resolve-page")
@@ -690,6 +994,64 @@ def create_app(
             state = Store.update_state(directory, update)
         return state.progress
 
+    @app.post("/api/docs/{doc_id}/engine", dependencies=[Depends(serialize_mutation)])
+    async def set_doc_engine(doc_id: str, body: DocEngineUpdate):
+        directory, meta = await anyio.to_thread.run_sync(doc, doc_id)
+        target = engine_for(directory, body.engine)
+        if target is None or target.factory is None:
+            raise HTTPException(409, "识别服务不可用，请检查服务设置")
+        res = await anyio.to_thread.run_sync(
+            switch_document_engine, directory, meta, target
+        )
+        if res["changed"]:
+            scheduler.notify(meta.doc_id)
+            scheduler.wakeup.set()
+        return res
+
+    @app.post("/api/docs/engine/migrate", dependencies=[Depends(serialize_mutation)])
+    async def migrate_doc_engines(body: MigrateEngines | None = None):
+        req = body or MigrateEngines()
+        config = load_config(root)
+        target_name = req.target_engine or config.default_engine
+        target = engine_for(root, target_name)
+        if target is None or target.factory is None:
+            raise HTTPException(409, "目标识别服务不可用，请检查服务设置")
+
+        def run_migration():
+            migrated = []
+            allowed = set(req.doc_ids) if req.doc_ids is not None else None
+            for path in sorted(root.glob("*/meta.json")):
+                doc_id = path.parent.name
+                if doc_id in scheduler.tombstones or not re.fullmatch(
+                    "[a-f0-9]{12}", doc_id
+                ):
+                    continue
+                if allowed is not None and doc_id not in allowed:
+                    continue
+                try:
+                    meta = DocumentMeta.model_validate_json(path.read_bytes())
+                except FileNotFoundError:
+                    continue
+                state = Store.read_state(path.parent)
+                if not state.active_engine and allowed is None:
+                    continue
+                res = switch_document_engine(path.parent, meta, target)
+                if res["changed"]:
+                    migrated.append(res)
+            return migrated
+
+        migrated = await anyio.to_thread.run_sync(run_migration)
+        for item in migrated:
+            scheduler.notify(item["doc_id"])
+        if migrated:
+            scheduler.wakeup.set()
+        return {
+            "target_engine": target.info.namespace,
+            "engine": target.info.name,
+            "migrated": migrated,
+            "count": len(migrated),
+        }
+
     @app.post("/api/docs/{doc_id}/reparse", dependencies=[Depends(serialize_mutation)])
     async def reparse(doc_id: str, body: Reparse):
         directory, meta = doc(doc_id)
@@ -713,6 +1075,7 @@ def create_app(
         jobs = []
         overrides = {}
         invalidate = False
+        skipped_same_engine = False
         for n in range(lo, hi + 1):
             current = state.namespace_for(n)
             if not current and (default := engine_for(directory, "")):
@@ -724,13 +1087,6 @@ def create_app(
             )
             if body.action == "remaining" and cached is not None:
                 continue
-            spec = engine_for(directory, body.engine or current)
-            if spec is None or spec.factory is None:
-                continue
-            target = spec.info.namespace
-            switching = body.action == "switch" or target != current
-            if switching or not state.namespace_for(n):
-                overrides[n] = target
             if (
                 body.action == "retry"
                 and body.page is None
@@ -738,6 +1094,21 @@ def create_app(
                 and cached.status == "ok"
             ):
                 continue
+            spec = engine_for(directory, body.engine or current)
+            if spec is None or spec.factory is None:
+                continue
+            target = spec.info.namespace
+            explicitly_on_target = state.namespace_for(n) == target
+            if (
+                body.action == "switch"
+                and target == current
+                and (cached is not None or explicitly_on_target)
+            ):
+                skipped_same_engine = True
+                continue
+            switching = body.action == "switch" or target != current
+            if switching or not state.namespace_for(n):
+                overrides[n] = target
             key = doc_id, target, n
             working = key in scheduler.pending or any(
                 k == key for k, _ in scheduler.active
@@ -749,8 +1120,18 @@ def create_app(
             )
             jobs.append((n, spec, force))
             invalidate = invalidate or (cached is not None and (force or switching))
-            if body.action == "remaining" and len(jobs) >= body.limit:
+            if (
+                body.action in {"remaining", "switch"}
+                and body.page is None
+                and len(jobs) >= body.limit
+            ):
                 break
+        if not jobs and body.action == "switch" and skipped_same_engine:
+            return {
+                "queued": 0,
+                "render_gen": state.render_gen,
+                "reload": False,
+            }
         if not jobs and (body.page is not None or body.action == "switch"):
             raise HTTPException(409, "解析引擎不可用，请启用引擎并确认隐私设置")
         updated = await anyio.to_thread.run_sync(
@@ -810,16 +1191,24 @@ def create_app(
                         yield _event("invalidate", {"render_gen": state.render_gen})
                         return
                     language = language_for_chapter(meta, chapter.slug, index)
-                    statuses = {
-                        n: scheduler.status[doc_id, ns[n], n]
-                        for n in ns
-                        if (doc_id, ns[n], n) in scheduler.status
-                    }
+                    with scheduler.guard:
+                        active_keys = {k for k, _ in scheduler.active}
+                        pending_keys = set(scheduler.pending)
+                        statuses = {}
+                        for n in ns:
+                            key = (doc_id, ns[n], n)
+                            if key in scheduler.status:
+                                statuses[n] = scheduler.status[key]
+                            elif key in active_keys:
+                                statuses[n] = "parsing"
+                            elif key in pending_keys:
+                                statuses[n] = "queued"
+                    doc_eng = effective_doc_engine(directory, state)
                     status = {
                         "pages": statuses,
                         "language": language,
                         "engine_error": (
-                            "解析引擎鉴权失败或配额不足，请检查设置后重试"
+                            "识别服务鉴权失败或余额不足，请检查设置后重试"
                             if scheduler.engine_config_errors.keys() & ns.values()
                             else None
                         ),
@@ -827,6 +1216,10 @@ def create_app(
                             (spec := engine_for(directory, name)) is not None
                             and spec.factory
                             for name in set(ns.values())
+                        ),
+                        "doc_engine": doc_eng,
+                        "engine_label": (
+                            ENGINE_NAMES.get(doc_eng, doc_eng) if doc_eng else ""
                         ),
                     }
                     if status != last_status:
@@ -886,7 +1279,7 @@ def create_app(
 
     @app.get("/api/settings")
     def get_settings():
-        return registry.describe(load_config(root))
+        return describe_settings()
 
     @app.post("/api/settings")
     async def settings(request: Request):
@@ -914,6 +1307,12 @@ def create_app(
                         registry.resolver, candidate.base_url
                     )
                 before = engine_for(root, "")
+                if (
+                    body.default_engine is None
+                    and before is None
+                    and provider.ready(candidate)
+                ):
+                    body = body.model_copy(update={"default_engine": body.provider})
                 value = update_settings(
                     root, body, provider.defaults(), provider.max_concurrency_limit
                 )
@@ -933,7 +1332,11 @@ def create_app(
                     provider.build(remote, None).info.namespace, remote.max_concurrency
                 )
             invalidate_defaults(before, engine_for(root, ""))
-            return {**registry.describe(value), "revoked_pinned_jobs": revoked_pinned}
+            return {
+                **describe_settings(value),
+                "revoked_pinned_jobs": revoked_pinned,
+                "doc_engine_summary": doc_engine_summary(value.default_engine),
+            }
 
     def invalidate_defaults(before, after):
         def capabilities(spec):
@@ -942,6 +1345,7 @@ def create_app(
             )
 
         if capabilities(before) != capabilities(after):
+            enabling_first = before is None and after is not None
             for path in root.glob("*/meta.json"):
                 directory, doc_id = path.parent, path.parent.name
                 if not re.fullmatch("[a-f0-9]{12}", doc_id):
@@ -952,10 +1356,42 @@ def create_app(
                     meta = DocumentMeta.model_validate_json(path.read_bytes())
                     state = Store.read_state(directory)
                     pages = range(1, meta.page_count + 1)
-                    if page_context(directory, pages, state, before) == page_context(
-                        directory, pages, state, after
-                    ):
+                    before_ctx = page_context(directory, pages, state, before)
+                    after_ctx = page_context(directory, pages, state, after)
+                    if before_ctx == after_ctx:
                         continue
+                    if enabling_first:
+                        ns_after, _ocr_after = after_ctx
+                        ns_before, _ocr_before = before_ctx
+                        index = load_textlayer(directory)
+                        changed = [
+                            n
+                            for n in pages
+                            if ns_before[n] != ns_after[n]
+                            or _ocr_before[n] != _ocr_after[n]
+                        ]
+                        has_slice = any(
+                            ns_after[n]
+                            and (
+                                directory
+                                / "engines"
+                                / ns_after[n]
+                                / "slices"
+                                / f"p{n:04}.json"
+                            ).is_file()
+                            for n in changed
+                        )
+                        has_scanned_slot_change = bool(
+                            index
+                            and any(
+                                index.states[n - 1] == "none"
+                                and _ocr_before[n] != _ocr_after[n]
+                                for n in changed
+                            )
+                        )
+                        if not has_slice and not has_scanned_slot_change:
+                            scheduler.notify(doc_id)
+                            continue
                     Store.update_state(
                         directory,
                         lambda state: setattr(
@@ -977,10 +1413,18 @@ def create_app(
         remote = provider.settings(config)
         if provider.requires_api_key and not (remote.api_key or "").strip():
             raise HTTPException(422, "请先保存 API 密钥")
+        parser = provider.build(remote, registry.resolver)
         try:
-            ok, message = provider.build(remote, registry.resolver).test_connection()
-            return {"ok": ok, "message": message}
-        except ValueError:
+            if (
+                isinstance(parser, RemoteParser)
+                and type(parser).test_connection is RemoteParser.test_connection
+            ):
+                ok, reason, message = parser.probe_connection()
+            else:
+                ok, message = parser.test_connection()
+                reason = "ok" if ok else "invalid_response"
+            return {"ok": ok, "reason": reason, "message": message}
+        except (ProbeEndpointError, ValueError):
             raise HTTPException(422, "测试端点或返回结果无效") from None
         except Exception:
             raise HTTPException(502, "无法连接解析引擎") from None
