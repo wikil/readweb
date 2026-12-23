@@ -1,0 +1,23 @@
+<dialog id="settings" class="ui-dialog engine-dialog notranslate" lang="zh-CN" translate="no" aria-labelledby="engine-dialog-title">
+  <div class="ui-dialog-header">
+    <div>
+      <h2 id="engine-dialog-title" class="ui-dialog-title">识别服务</h2>
+      <p class="ui-dialog-subtitle">把 PDF 页面图片转成可复制、可翻译的正文。不开启也能直接浏览原页图。</p>
+    </div>
+    <button type="button" class="btn-ghost btn-icon ui-dialog-close" data-engine-close aria-label="关闭">×</button>
+  </div>
+  <div class="ui-dialog-body">
+    <div id="engine-migrate-banner" class="engine-migrate-banner" role="status" hidden>
+      <p id="engine-migrate-text" style="margin:0"></p>
+      <div class="engine-migrate-actions">
+        <button type="button" class="btn-primary btn-sm" id="engine-migrate-confirm">同步应用</button>
+        <button type="button" class="btn-secondary btn-sm" id="engine-migrate-dismiss">保持原样</button>
+      </div>
+    </div>
+    <div id="engine-dialog-feedback" class="engine-feedback" role="status" aria-live="polite"></div>
+    <div id="engine-card-list" class="engine-list" aria-live="polite"></div>
+  </div>
+  <div class="ui-dialog-footer">
+    <button type="button" class="btn-secondary" data-engine-close>完成</button>
+  </div>
+</dialog>

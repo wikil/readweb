@@ -1,6 +1,9 @@
+// Shelf & Login client logic. Engine settings dialog lives in engine_settings.mjs.
+import { initEngineSettings, initEngineSwitcher } from "./engine_settings.mjs";
+
 async function json(url, options) {
   const response = await fetch(url, options);
-  const result = await response.json();
+  const result = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "请求失败");
   return result;
 }
@@ -11,6 +14,7 @@ const post = (url, body) => json(url, {
   body: JSON.stringify(body),
 });
 
+// Login page
 const login = document.querySelector("#login-form");
 login?.addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -19,211 +23,299 @@ login?.addEventListener("submit", async (event) => {
     await post("/login", { token: new FormData(login).get("token") });
     location.replace("/");
   } catch (error) {
-    status.textContent = error.message;
+    if (status) status.textContent = error.message;
   }
 });
 
-const zone = document.querySelector("#upload-zone");
-if (zone) {
-  const input = zone.querySelector("input");
-  const status = document.querySelector("#upload-status");
-  let uploading = false;
-  async function upload(file) {
-    if (!file || uploading) return;
-    uploading = true;
-    status.textContent = "正在导入 PDF…";
-    try {
-      const result = await json("/api/docs", {
-        method: "POST",
-        headers: { "Content-Type": "application/pdf", "X-Filename": encodeURIComponent(file.name) },
-        body: file,
-      });
-      location.assign(result.url);
-    } catch (error) {
-      status.textContent = error.message;
-    } finally {
-      input.value = "";
-      uploading = false;
+// Library Shelf
+const shelfRoot = document.querySelector("[data-shelf-root]");
+if (shelfRoot) {
+  const statusBar = document.querySelector("#upload-status-bar");
+  const statusText = document.querySelector("#upload-status");
+  const progressTrack = document.querySelector("#upload-progress-track");
+  const progressFill = document.querySelector("#upload-progress-fill");
+  const dropOverlay = document.querySelector("#drop-overlay");
+  const fileInputs = [...document.querySelectorAll('input[type="file"][accept*="pdf"]')];
+
+  function showStatus(text, { tone = "", progress = null } = {}) {
+    if (statusText) statusText.textContent = text || "";
+    if (statusBar) {
+      statusBar.hidden = !text;
+      statusBar.dataset.tone = tone;
+    }
+    if (progressTrack && progressFill) {
+      if (progress === null) {
+        progressTrack.hidden = true;
+        progressFill.style.width = "0%";
+      } else {
+        progressTrack.hidden = false;
+        progressFill.style.width = `${Math.max(0, Math.min(100, progress))}%`;
+      }
     }
   }
-  input.addEventListener("change", () => upload(input.files[0]));
-  for (const type of ["dragenter", "dragover", "dragleave", "drop"]) {
-    zone.addEventListener(type, (event) => {
-      event.preventDefault();
-      zone.classList.toggle("dragging", type === "dragenter" || type === "dragover");
-      if (type === "drop") upload(event.dataTransfer.files[0]);
+
+  // Close open <details class="ui-menu-wrap"> when clicking outside or pressing Escape
+  document.addEventListener("click", (event) => {
+    for (const menu of document.querySelectorAll("details.ui-menu-wrap[open]")) {
+      if (!menu.contains(event.target)) menu.open = false;
+    }
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    for (const menu of document.querySelectorAll("details.ui-menu-wrap[open]")) {
+      menu.open = false;
+    }
+  });
+
+  // Logout (private auth mode)
+  const logoutBtn = document.querySelector("#logout-btn");
+  logoutBtn?.addEventListener("click", async () => {
+    try {
+      await fetch("/logout", { method: "POST" });
+    } finally {
+      location.replace("/login");
+    }
+  });
+
+  // Engine settings dialog + quick-switcher dropdown + status capsule sync
+  const shelfMenu = document.querySelector("#shelf-menu");
+  const engineController = initEngineSettings({
+    autoOpenHash: true,
+    triggers: [],
+    onSaved(_config, info) {
+      // Keep empty-shelf step 1 synced without requiring a reload
+      const step1 = document.querySelector(".empty-step");
+      if (step1 && info.enabledFirst) {
+        step1.dataset.done = "true";
+        const num = step1.querySelector(".empty-step-num");
+        const title = step1.querySelector(".empty-step-title");
+        const btn = step1.querySelector("[data-open-settings]");
+        if (num) num.textContent = "✓";
+        if (title) title.textContent = "已开启识别服务";
+        if (btn) {
+          btn.textContent = "管理服务";
+          btn.className = "btn-secondary btn-sm";
+        }
+      }
+    },
+  });
+  const engineSwitcher = initEngineSwitcher({
+    engineController,
+    onOpenMenu() {
+      if (shelfMenu) shelfMenu.open = false;
+    },
+    onError(error) {
+      showStatus(error?.message || "切换识别服务失败，请重试。", { tone: "error" });
+    },
+    onMigrated() {
+      showStatus("已同步更新书架中其他书籍的默认识别服务。", { tone: "ok" });
+    },
+  });
+  shelfMenu?.addEventListener("toggle", () => {
+    if (shelfMenu.open) engineSwitcher?.close();
+  });
+  for (const btn of document.querySelectorAll("[data-open-settings]")) {
+    btn.addEventListener("click", () => engineController?.open());
+  }
+
+  // Upload queue using XHR for real upload progress
+  let importing = false;
+
+  function uploadOne(file, index, total) {
+    const prefix = total > 1 ? `(${index + 1}/${total}) ` : "";
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", "/api/docs");
+      xhr.setRequestHeader("Content-Type", "application/pdf");
+      xhr.setRequestHeader("X-Filename", encodeURIComponent(file.name));
+      xhr.upload.addEventListener("progress", (event) => {
+        if (!event.lengthComputable) return;
+        const pct = Math.round((event.loaded / event.total) * 100);
+        if (pct >= 100) {
+          showStatus(`${prefix}正在读取目录与页面信息…`, { progress: 100 });
+        } else {
+          showStatus(`${prefix}上传中 ${pct}% · ${file.name}`, { progress: pct });
+        }
+      });
+      xhr.upload.addEventListener("load", () => {
+        showStatus(`${prefix}正在读取目录与页面信息…`, { progress: 100 });
+      });
+      xhr.addEventListener("load", () => {
+        let data = {};
+        try {
+          data = JSON.parse(xhr.responseText || "{}");
+        } catch { /* ignore */ }
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve(data);
+        } else {
+          reject(new Error(typeof data.detail === "string" ? data.detail : `导入失败（HTTP ${xhr.status}）`));
+        }
+      });
+      xhr.addEventListener("error", () => reject(new Error("网络错误，导入失败。")));
+      xhr.addEventListener("abort", () => reject(new Error("已取消导入。")));
+      showStatus(`${prefix}准备上传 · ${file.name}`, { progress: 0 });
+      xhr.send(file);
     });
   }
 
+  async function importFiles(fileList) {
+    const files = [...(fileList || [])].filter(f =>
+      f && (f.type === "application/pdf" || /\.pdf$/i.test(f.name))
+    );
+    if (!files.length) {
+      if (fileList?.length) showStatus("请选择 PDF 文件。", { tone: "error" });
+      return;
+    }
+    if (importing) return;
+    importing = true;
+    const errors = [];
+    let lastResult = null;
+    let succeeded = 0;
+    try {
+      for (let i = 0; i < files.length; i++) {
+        try {
+          lastResult = await uploadOne(files[i], i, files.length);
+          succeeded += 1;
+        } catch (error) {
+          errors.push(`${files[i].name}：${error.message}`);
+        }
+      }
+      if (files.length === 1 && lastResult?.url && !errors.length) {
+        location.assign(lastResult.url);
+        return;
+      }
+      if (errors.length) {
+        showStatus(`成功导入 ${succeeded} 本，${errors.length} 本失败（${errors.join("；")}）`, {
+          tone: "error",
+          progress: null,
+        });
+      } else {
+        showStatus(`已成功导入 ${succeeded} 本 PDF，正在刷新书架…`, {
+          tone: "ok",
+          progress: null,
+        });
+        location.reload();
+      }
+    } finally {
+      importing = false;
+      for (const input of fileInputs) input.value = "";
+    }
+  }
+
+  for (const input of fileInputs) {
+    input.addEventListener("change", () => importFiles(input.files));
+  }
+
+  // Full-window drag-and-drop overlay (prevents browser replacing page with PDF)
+  let dragDepth = 0;
+  function hasFiles(event) {
+    return event.dataTransfer?.types && [...event.dataTransfer.types].includes("Files");
+  }
+  window.addEventListener("dragenter", (event) => {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    dragDepth += 1;
+    if (dropOverlay) dropOverlay.hidden = false;
+  });
+  window.addEventListener("dragover", (event) => {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+  });
+  window.addEventListener("dragleave", (event) => {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0 && dropOverlay) dropOverlay.hidden = true;
+  });
+  window.addEventListener("drop", (event) => {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    dragDepth = 0;
+    if (dropOverlay) dropOverlay.hidden = true;
+    importFiles(event.dataTransfer.files);
+  });
+
+  // Instant title search (> 6 books)
+  const searchInput = document.querySelector("#shelf-search");
+  const grid = document.querySelector("#shelf-grid");
+  const searchEmpty = document.querySelector("#shelf-search-empty");
+  searchInput?.addEventListener("input", () => {
+    const query = searchInput.value.trim().toLowerCase();
+    let visible = 0;
+    for (const card of grid?.querySelectorAll(".shelf-card") || []) {
+      const match = !query || (card.dataset.title || "").includes(query);
+      card.hidden = !match;
+      if (match) visible += 1;
+    }
+    if (searchEmpty) searchEmpty.hidden = visible > 0;
+  });
+
+  // Import notes JSON from card menu
   for (const field of document.querySelectorAll(".notes-import input")) {
     field.onchange = async () => {
+      const menu = field.closest("details.ui-menu-wrap");
+      if (menu) menu.open = false;
       try {
         const { importAnnotations } = await import("./annotation_import.mjs");
-        status.textContent = await importAnnotations(field.dataset.doc, field.files[0]) || "";
+        const msg = await importAnnotations(field.dataset.doc, field.files[0]);
+        if (msg) showStatus(msg, { tone: "ok" });
       } catch (error) {
-        status.textContent = error.message;
-      } finally { field.value = ""; }
+        showStatus(error.message, { tone: "error" });
+      } finally {
+        field.value = "";
+      }
     };
   }
 
+  // Delete book dialog
   const warning = document.querySelector("#delete-dialog");
   for (const button of document.querySelectorAll(".delete-book")) {
     button.addEventListener("click", async () => {
-      const url = "/api/docs/" + button.dataset.doc;
+      const menu = button.closest("details.ui-menu-wrap");
+      if (menu) menu.open = false;
+      const docId = button.dataset.doc;
+      const url = "/api/docs/" + docId;
       try {
         const { total } = await json(url + "/annotations");
-        if (warning.open) return;
-        warning.querySelector("strong").textContent = button.closest("li").querySelector("h2").textContent;
-        warning.querySelector("p").textContent = total
-          ? "该书包含 " + total + " 条高亮/笔记，删除后不可恢复"
-          : "删除此文档及其本地解析结果？";
-        const link = warning.querySelector("a");
-        link.hidden = !total;
-        link.href = url + "/annotations/export?format=markdown";
+        if (!warning || warning.open) return;
+        const card = button.closest(".shelf-card");
+        const titleEl = warning.querySelector("#delete-dialog-book");
+        const descEl = warning.querySelector("#delete-dialog-desc");
+        const link = warning.querySelector("#delete-dialog-export");
+        if (titleEl) titleEl.textContent = card?.querySelector(".shelf-card-title")?.textContent?.trim() || "";
+        if (descEl) {
+          descEl.textContent = total
+            ? `该书包含 ${total} 条高亮或笔记，删除后不可恢复。`
+            : "确认删除此文档及其本地解析结果？";
+        }
+        if (link) {
+          link.hidden = !total;
+          link.href = url + "/annotations/export?format=markdown";
+        }
         warning.returnValue = "";
         warning.onclose = async () => {
           if (warning.returnValue !== "delete") return;
           try {
             await json(url, { method: "DELETE" });
-            button.closest("li").remove();
-          } catch (error) { status.textContent = error.message; }
+            card?.remove();
+            const remaining = document.querySelectorAll(".shelf-card").length;
+            const heading = document.querySelector("#all-books-heading");
+            if (heading) heading.textContent = `全部书籍（${remaining}）`;
+            const spotlightLink = document.querySelector(".spotlight-cover");
+            if (remaining === 0 || (spotlightLink && spotlightLink.getAttribute("href")?.includes(`/read/${docId}`))) {
+              location.reload();
+              return;
+            }
+            showStatus("已删除文档。", { tone: "ok" });
+          } catch (error) {
+            showStatus(error.message, { tone: "error" });
+          }
         };
         warning.showModal();
-      } catch (error) { status.textContent = error.message; }
+      } catch (error) {
+        showStatus(error.message, { tone: "error" });
+      }
     });
   }
-
-  const dialog = document.querySelector("#settings");
-  const form = document.querySelector("#engine-settings");
-  const fields = form.elements;
-  const settingsStatus = document.querySelector("#settings-status");
-  const testButton = document.querySelector("#test-engine");
-  let config;
-  const selected = () => config.providers.find(p => p.id === fields.provider.value);
-
-  function busy(value) {
-    for (const field of fields) field.disabled = value;
-  }
-
-  function refresh() {
-    const provider = selected();
-    const saved = provider.settings;
-    const required = provider.requires_api_key;
-    let moved = true;
-    try {
-      moved = new URL(saved.base_url).origin !== new URL(fields.base_url.value).origin;
-    } catch { /* The URL field validates partial input on save. */ }
-    const hasKey = !moved && saved.has_api_key;
-    fields.api_key.placeholder = hasKey ? saved.api_key_tail : required ? "启用时必填" : "可选";
-    fields.api_key.required = required && !hasKey && fields.enabled.checked && !moved;
-    const ready = fields.enabled.checked && fields.acknowledge_privacy.checked &&
-      (!required || hasKey || fields.api_key.value.trim()) && (!moved || fields.api_key.value.trim());
-    const current = fields.default_engine.value || config.default_engine;
-    const choices = new Map(Object.entries(config.local_engines));
-    for (const p of config.providers) {
-      if (p.id === provider.id ? ready : p.available) choices.set(p.id, p.label);
-    }
-    const fallback = config.providers.find(p => p.id === config.default_engine);
-    fields.default_engine.replaceChildren();
-    if (!choices.has(config.default_engine)) {
-      const option = new Option((fallback?.label || config.default_engine) + "（暂不可用）", config.default_engine);
-      option.disabled = true;
-      fields.default_engine.add(option);
-    }
-    for (const [id, label] of choices) fields.default_engine.add(new Option(label, id));
-    // When a new user's first provider becomes usable, show the same
-    // selection that saving will submit. Preserve any available choice.
-    const preferred = ready && !choices.has(config.default_engine) ? provider.id : config.default_engine;
-    fields.default_engine.value = choices.has(current) ? current : preferred;
-    testButton.disabled = Boolean(fields.api_key.value) || saved.base_url !== fields.base_url.value ||
-      (required && !saved.has_api_key);
-  }
-
-  function fill() {
-    const provider = selected();
-    const value = provider.settings;
-    fields.enabled.checked = value.enabled;
-    fields.base_url.value = value.base_url;
-    fields.base_url.placeholder = provider.default_base_url;
-    fields.api_key.value = "";
-    fields.max_concurrency.max = provider.max_concurrency_limit;
-    fields.max_concurrency.value = value.max_concurrency;
-    fields.allow_background_p2.checked = value.allow_background_p2;
-    fields.acknowledge_privacy.checked = Boolean(value.privacy_acknowledged_at);
-    document.querySelector("#provider-privacy").textContent = provider.privacy_summary;
-    document.querySelector("#key-hint").textContent = provider.requires_api_key ? "启用时必填" : "可选";
-    document.querySelector("#test-notice").textContent = provider.test_notice;
-    settingsStatus.textContent = "";
-    refresh();
-  }
-
-  async function openSettings() {
-    if (!dialog.open) dialog.showModal();
-    busy(true);
-    try {
-      config = await json("/api/settings");
-      fields.provider.replaceChildren(...config.providers.map(p => new Option(p.label, p.id)));
-      if (config.providers.some(p => p.id === config.default_engine)) fields.provider.value = config.default_engine;
-      fields.default_engine.replaceChildren();
-      busy(false);
-      fill();
-    } catch (error) {
-      settingsStatus.textContent = error.message;
-    }
-  }
-  document.querySelector("#open-settings").addEventListener("click", openSettings);
-  if (location.hash === "#settings") openSettings();
-  fields.provider.addEventListener("change", fill);
-  fields.base_url.addEventListener("input", () => {
-    fields.acknowledge_privacy.checked = false;
-    fields.api_key.value = "";
-    settingsStatus.textContent = "变更服务来源会清除旧密钥和隐私授权。请核对地址并重新确认。";
-  });
-  form.addEventListener("input", event => {
-    if (event.target !== fields.provider && event.target !== fields.default_engine) refresh();
-  });
-  dialog.addEventListener("close", () => { fields.api_key.value = ""; });
-  form.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const body = {
-      provider: fields.provider.value,
-      default_engine: fields.default_engine.value,
-      enabled: fields.enabled.checked,
-      base_url: fields.base_url.value,
-      max_concurrency: Number(fields.max_concurrency.value),
-      allow_background_p2: fields.allow_background_p2.checked,
-      acknowledge_privacy: fields.acknowledge_privacy.checked,
-    };
-    if (fields.api_key.value) body.api_key = fields.api_key.value;
-    busy(true);
-    try {
-      config = await post("/api/settings", body);
-      fill();
-      const value = selected().settings;
-      const stopped = config.revoked_pinned_jobs;
-      settingsStatus.textContent = [
-        "设置已保存。",
-        value.enabled && !value.privacy_acknowledged_at ? "请确认新地址的隐私设置后再次保存。" : "",
-        stopped ? `${stopped} 个手动解析任务已停止。请在阅读页重新提交。` : "",
-      ].join("");
-    } catch (error) {
-      settingsStatus.textContent = error.message;
-    } finally {
-      busy(false);
-      refresh();
-    }
-  });
-  testButton.addEventListener("click", async () => {
-    busy(true);
-    settingsStatus.textContent = "正在测试已保存的服务地址…";
-    try {
-      const result = await post("/api/settings/test-engine", {provider: fields.provider.value});
-      settingsStatus.textContent = result.message;
-    } catch (error) {
-      settingsStatus.textContent = error.message;
-    } finally {
-      busy(false);
-      refresh();
-    }
-  });
 }

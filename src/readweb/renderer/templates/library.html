@@ -1,47 +1,258 @@
 {% extends "base.html" %}
+{% block title %}书架 · ReadWeb{% endblock %}
 {% block head %}<script type="module" src="/static/workbench.js"></script>{% endblock %}
+{% block header %}
+{% set es = engine_status or {} %}
+{% set es_state = es.state or ('error' if es.has_error else ('default' if es.has_available else 'disabled')) %}
+{% set es_is_warn = es_state in ('error', 'needs_setup', 'disabled') %}
+{% if es_state == 'error' %}
+  {% set es_value = '⚠ 识别服务异常' %}
+{% elif es_state == 'disabled' %}
+  {% set es_value = '⚠ 开启识别服务' %}
+{% elif es_state == 'needs_setup' %}
+  {% set es_value = '⚠ 待完成服务设置' %}
+{% elif es.id == 'oxr-api' %}
+  {% set es_value = '免费版' %}
+{% elif es.id == 'deepseek-ocr' %}
+  {% set es_value = 'DeepSeek' %}
+{% elif es.id and es.id.startswith('docling') %}
+  {% set es_value = '本地 Docling' %}
+{% else %}
+  {% set raw_label = es.short_label or es.label or '识别服务' %}
+  {% set es_value = raw_label.replace('识别服务：', '').replace('识别服务:', '') %}
+{% endif %}
+<header class="shelf-header notranslate" lang="zh-CN" translate="no">
+  <div class="site-header-brand">
+    <a class="site-brand" href="/">ReadWeb</a>
+  </div>
+  <div class="shelf-header-actions">
+    <div class="ui-menu-wrap engine-switcher" id="engine-switcher">
+      <button type="button" id="engine-status-capsule" class="status-capsule" data-state="{{ es_state }}" aria-haspopup="menu" aria-expanded="false" aria-controls="engine-switcher-menu" title="点击切换或配置识别服务">
+        <span class="status-dot"{% if es_is_warn %} hidden{% endif %}></span>
+        <span class="status-prefix"{% if es_is_warn %} hidden{% endif %}>识别服务：</span>
+        <span class="status-label">{{ es_value }}</span>
+        <span class="status-caret" aria-hidden="true">▾</span>
+      </button>
+      <div id="engine-switcher-menu" class="ui-menu engine-switcher-menu" role="menu" aria-label="切换识别服务" hidden>
+        <div id="engine-switcher-list" class="engine-switcher-list">
+          {% if engine_settings %}
+            {% for id, label in (engine_settings.local_engines or {}).items() %}
+            {% set is_def = (engine_settings.default_engine == id) %}
+            <button type="button" class="ui-menu-item engine-switcher-item" role="menuitemradio" aria-checked="{{ 'true' if is_def else 'false' }}" data-engine-id="{{ id }}" data-state="{{ 'default' if is_def else 'ready' }}" data-kind="local">
+              <span class="ui-menu-item-label">
+                <span class="engine-switcher-name">{{ label }}</span>
+                <span class="ui-menu-item-meta">{{ '当前默认 · 本机运行，页面不外发' if is_def else '已就绪 · 本机运行 · 点击设为默认' }}</span>
+              </span>
+              {% if is_def %}<span class="engine-switcher-check">✓</span>{% endif %}
+            </button>
+            {% endfor %}
+            {% for p in (engine_settings.providers or []) %}
+            {% set p_state = p.state or ('default' if (p.available and engine_settings.default_engine == p.id) else ('ready' if p.available else ('needs_setup' if p.settings.enabled else 'disabled'))) %}
+            {% set p_name = '免费云端识别 (OXR)' if p.id == 'oxr-api' else p.label %}
+            {% set p_price = p.price_label or ('免费' if p.id == 'oxr-api' else '') %}
+            <button type="button" class="ui-menu-item engine-switcher-item" role="{{ 'menuitemradio' if p_state in ('default', 'ready') else 'menuitem' }}"{% if p_state in ('default', 'ready') %} aria-checked="{{ 'true' if p_state == 'default' else 'false' }}"{% endif %} data-engine-id="{{ p.id }}" data-state="{{ p_state }}" data-kind="remote">
+              <span class="ui-menu-item-label">
+                <span class="engine-switcher-name">{{ p_name }}</span>
+                <span class="ui-menu-item-meta">
+                  {%- if p_state == 'default' -%}当前默认{% if p_price %} · {{ p_price }}{% endif %}
+                  {%- elif p_state == 'ready' -%}已就绪{% if p_price %} · {{ p_price }}{% endif %} · 点击设为默认
+                  {%- elif p_state == 'error' -%}需要检查 · 点击修复设置
+                  {%- elif p_state == 'needs_setup' -%}待完成设置 · 点击继续
+                  {%- elif p.id == 'oxr-api' -%}未开启 · 免费免密钥
+                  {%- elif p.requires_api_key -%}未配置 · 需 API 密钥
+                  {%- else -%}未开启 · 点击配置{%- endif -%}
+                </span>
+              </span>
+              {% if p_state == 'default' %}<span class="engine-switcher-check">✓</span>{% elif p_state == 'error' %}<span class="engine-switcher-warn">⚠</span>{% endif %}
+            </button>
+            {% endfor %}
+          {% else %}
+            <div class="ui-field-hint" style="padding:8px 10px;">正在读取识别服务…</div>
+          {% endif %}
+        </div>
+        <hr class="ui-menu-sep">
+        <button type="button" class="ui-menu-item" role="menuitem" id="open-settings">配置与管理识别服务…</button>
+      </div>
+    </div>
+    {% if documents %}
+    <label class="btn-primary shelf-import-label">
+      <span>+ 导入<span class="import-text-full"> PDF</span></span>
+      <input id="pdf-file" type="file" accept="application/pdf,.pdf" multiple aria-label="导入 PDF">
+    </label>
+    {% endif %}
+    <details class="ui-menu-wrap" id="shelf-menu">
+      <summary class="btn-ghost btn-icon" aria-label="更多操作" title="更多操作">⋯</summary>
+      <div class="ui-menu" role="menu">
+        <a class="ui-menu-item" role="menuitem" href="/api/annotations/export" download>备份全部笔记 (.zip)</a>
+        {% if auth_enabled %}
+        <hr class="ui-menu-sep">
+        <button type="button" class="ui-menu-item ui-menu-item-danger" role="menuitem" id="logout-btn">退出登录</button>
+        {% endif %}
+      </div>
+    </details>
+  </div>
+</header>
+{% endblock %}
 {% block body %}
-<main class="bookshelf">
-  <div class="shelf-heading"><h1>书架</h1><a href="/api/annotations/export" download>备份全部笔记 (.zip)</a><button id="open-settings" type="button">引擎设置</button></div>
-  <label id="upload-zone" class="upload-zone"><strong>导入 PDF</strong><span>拖放文件或点击选择</span><input id="pdf-file" type="file" accept="application/pdf,.pdf"></label>
-  <output id="upload-status" class="form-status" role="status"></output>
-  <ul class="book-grid">
-  {% for book in documents %}{% set m=book.meta %}
-  <li class="book">
-    <a class="cover" href="/read/{{ m.doc_id }}" aria-label="{{ m.title }}目录"><img src="/assets/{{ m.doc_id }}/pages/1" loading="lazy" width="94" height="119" alt=""></a>
-    <div class="book-detail"><h2><a href="/read/{{ m.doc_id }}">{{ m.title }}</a></h2>
-    <small>已解析 {{ book.ready }} / {{ m.page_count }} 页{% if book.state.progress %} · 读到第 {{ m.pages[book.state.progress.page-1].label or book.state.progress.page }} 页{% endif %}</small>
-    <progress value="{{ book.ready }}" max="{{ m.page_count }}" aria-label="解析进度"></progress>
-    <div class="book-actions"><a href="{{ book.resume }}">{{ '继续阅读' if book.state.progress else '开始阅读' }}</a><label class="notes-import">导入笔记 JSON<input type="file" data-doc="{{ m.doc_id }}" accept=".json,application/json"></label>
-    <button type="button" class="delete-book" data-doc="{{ m.doc_id }}">删除</button></div></div>
-  </li>
-  {% endfor %}
-  </ul>
+<main class="shelf-main" data-shelf-root>
+  <div id="shelf-migrate-banner" class="engine-migrate-banner" role="status" hidden>
+    <p id="shelf-migrate-text" style="margin:0"></p>
+    <div class="engine-migrate-actions">
+      <button type="button" class="btn-primary btn-sm" id="shelf-migrate-confirm">同步应用</button>
+      <button type="button" class="btn-secondary btn-sm" id="shelf-migrate-dismiss">保持原样</button>
+    </div>
+  </div>
+
+  <div id="upload-status-bar" class="upload-status-bar" role="status" aria-live="polite" hidden>
+    <output id="upload-status" class="upload-status-text"></output>
+    <div id="upload-progress-track" class="upload-progress-track" hidden>
+      <div id="upload-progress-fill" class="upload-progress-fill"></div>
+    </div>
+  </div>
+
+  {% if not documents %}
+  {% set has_service = engine_status and engine_status.has_available %}
+  <section class="shelf-empty" aria-labelledby="empty-title">
+    <div>
+      <h1 id="empty-title" class="shelf-empty-title">欢迎使用 ReadWeb</h1>
+      <p class="shelf-empty-subtitle">将 PDF 论文、教材和电子书转为纯净、可复制、可翻译的流式网页。</p>
+    </div>
+    <ol class="empty-steps">
+      <li class="empty-step" data-done="{{ 'true' if has_service else 'false' }}">
+        <span class="empty-step-num">{{ '✓' if has_service else '1' }}</span>
+        <h2 class="empty-step-title">{{ '已开启识别服务' if has_service else '选择识别服务' }}</h2>
+        <p class="empty-step-desc">
+          {% if has_service %}
+          当前使用 {{ es_value }}，打开书页时会自动将当前附近页面转为正文。
+          {% else %}
+          支持免密钥的免费云端识别 (OXR)，也可填入 DeepSeek OCR 密钥按页计费。不开启也能直接浏览原页图。
+          {% endif %}
+        </p>
+        <div>
+          <button type="button" class="{{ 'btn-secondary' if has_service else 'btn-primary' }} btn-sm" data-open-settings>
+            {{ '管理服务' if has_service else '去开启服务' }}
+          </button>
+        </div>
+      </li>
+      <li class="empty-step">
+        <span class="empty-step-num">2</span>
+        <h2 class="empty-step-title">导入 PDF 开始阅读</h2>
+        <p class="empty-step-desc">导入后秒级提取目录与原页，按阅读进度渐进解锁，无需等待整本书解析完。</p>
+      </li>
+    </ol>
+    <label id="upload-zone" class="shelf-dropzone">
+      <strong>拖入 PDF 文件到这里</strong>
+      <span>或点击选择文件（支持一次选择多个 PDF）</span>
+      <input id="pdf-file" type="file" accept="application/pdf,.pdf" multiple>
+    </label>
+  </section>
+  {% else %}
+  {% if spotlight %}{% set sm = spotlight.meta %}
+  <section class="shelf-section" aria-labelledby="spotlight-heading">
+    <h2 id="spotlight-heading" class="shelf-section-title">继续阅读</h2>
+    <article class="spotlight-card">
+      <a class="spotlight-cover" href="{{ spotlight.entry_url }}" aria-label="{{ sm.title }}">
+        <img src="/assets/{{ sm.doc_id }}/pages/1" width="96" height="128" alt="">
+      </a>
+      <div class="spotlight-body">
+        <span class="spotlight-eyebrow">上次阅读</span>
+        <h3 class="spotlight-title"><a href="{{ spotlight.entry_url }}">{{ sm.title }}</a></h3>
+        <div class="spotlight-meta">
+          {% if spotlight.read_chapter_title %}{{ spotlight.read_chapter_title }} · {% endif %}读到第 {{ spotlight.read_label }} 页 · 已转为正文 {{ spotlight.ready }} / {{ sm.page_count }} 页
+        </div>
+        <div class="spotlight-progress-row">
+          <progress class="shelf-progress" value="{{ spotlight.read_percent }}" max="100" aria-label="阅读进度 {{ spotlight.read_percent }}%"></progress>
+          <span class="shelf-progress-pct">{{ spotlight.read_percent }}%</span>
+        </div>
+      </div>
+      <div class="spotlight-cta">
+        <a class="btn-primary" href="{{ spotlight.resume }}">继续阅读</a>
+      </div>
+    </article>
+  </section>
+  {% endif %}
+
+  <section class="shelf-section" aria-labelledby="all-books-heading">
+    <div class="shelf-section-head">
+      <h2 id="all-books-heading" class="shelf-section-title">全部书籍（{{ documents|length }}）</h2>
+      {% if documents|length > 6 %}
+      <input id="shelf-search" class="ui-input shelf-search" type="search" placeholder="搜索书名…" aria-label="搜索书名">
+      {% endif %}
+    </div>
+    <ul class="shelf-grid" id="shelf-grid">
+      {% for book in documents %}{% set m = book.meta %}
+      {% set entry = book.entry_url or ('/read/' ~ m.doc_id ~ ('/' ~ m.chapters[0].slug if m.chapters|length == 1 else '')) %}
+      {% set read_pct = book.read_percent if book.read_percent is defined else (0 if not book.state.progress else ((book.state.progress.page / m.page_count * 100)|round|int)) %}
+      {% set read_lbl = book.read_label or (m.pages[book.state.progress.page-1].label or book.state.progress.page if book.state.progress else '') %}
+      {% set has_prog = book.has_progress if book.has_progress is defined else (book.state.progress is not none) %}
+      <li class="shelf-card" data-doc="{{ m.doc_id }}" data-title="{{ m.title|lower }}">
+        <a class="shelf-card-cover" href="{{ entry }}" aria-label="{{ m.title }}">
+          <img src="/assets/{{ m.doc_id }}/pages/1" loading="lazy" width="78" height="104" alt="">
+        </a>
+        <div class="shelf-card-body">
+          <div class="shelf-card-head">
+            <h3 class="shelf-card-title"><a href="{{ entry }}">{{ m.title }}</a></h3>
+            <details class="ui-menu-wrap card-menu">
+              <summary class="btn-ghost btn-icon btn-sm" aria-label="「{{ m.title }}」更多操作">⋯</summary>
+              <div class="ui-menu" role="menu">
+                {% if not book.is_single_chapter and m.chapters|length > 1 %}
+                <a class="ui-menu-item" role="menuitem" href="/read/{{ m.doc_id }}">查看目录</a>
+                {% endif %}
+                <label class="ui-menu-item ui-menu-file notes-import" role="menuitem">
+                  导入笔记 JSON
+                  <input type="file" data-doc="{{ m.doc_id }}" accept=".json,application/json">
+                </label>
+                <a class="ui-menu-item" role="menuitem" href="/api/docs/{{ m.doc_id }}/annotations/export?format=markdown" download>导出本书笔记</a>
+                <hr class="ui-menu-sep">
+                <button type="button" class="ui-menu-item ui-menu-item-danger delete-book" role="menuitem" data-doc="{{ m.doc_id }}">删除</button>
+              </div>
+            </details>
+          </div>
+          <div class="shelf-card-sub">
+            已转为正文 {{ book.ready }} / {{ m.page_count }} 页{% if has_prog %} · 读到第 {{ read_lbl }} 页{% endif %}
+          </div>
+          <div class="shelf-card-progress">
+            <progress class="shelf-progress" value="{{ read_pct }}" max="100" aria-label="阅读进度 {{ read_pct }}%"></progress>
+            {% if has_prog %}<span class="shelf-progress-pct">{{ read_pct }}%</span>{% endif %}
+          </div>
+          <div class="shelf-card-actions">
+            <a class="btn-secondary btn-sm" href="{{ book.resume }}">{{ '继续阅读' if has_prog else '开始阅读' }}</a>
+          </div>
+        </div>
+      </li>
+      {% endfor %}
+    </ul>
+    <p id="shelf-search-empty" class="shelf-search-empty" hidden>未找到匹配的书籍。</p>
+  </section>
+  {% endif %}
 </main>
-<dialog id="delete-dialog" class="form-dialog" aria-label="删除文档">
+
+<div id="drop-overlay" class="drop-overlay" aria-hidden="true" hidden>
+  <div class="drop-overlay-card">
+    <strong>松开以导入 PDF</strong>
+    <span>支持一次拖入多个文件</span>
+  </div>
+</div>
+
+<dialog id="delete-dialog" class="ui-dialog ui-dialog-sm notranslate" lang="zh-CN" translate="no" aria-labelledby="delete-dialog-title">
   <form method="dialog">
-    <strong></strong><p></p>
-    <a download>先导出 Markdown</a>
-    <div class="book-actions"><button value="cancel" autofocus>取消</button><button value="delete">确认删除</button></div>
+    <div class="ui-dialog-header">
+      <div>
+        <h2 id="delete-dialog-title" class="ui-dialog-title">删除文档</h2>
+        <p id="delete-dialog-book" class="ui-dialog-subtitle"></p>
+      </div>
+      <button value="cancel" class="btn-ghost btn-icon ui-dialog-close" aria-label="关闭">×</button>
+    </div>
+    <div class="ui-dialog-body">
+      <p id="delete-dialog-desc" style="margin:0; font-size:var(--text-base); line-height:1.55;"></p>
+      <div><a id="delete-dialog-export" class="btn-secondary btn-sm" download hidden>先导出笔记 Markdown</a></div>
+    </div>
+    <div class="ui-dialog-footer">
+      <button value="cancel" class="btn-secondary" autofocus>取消</button>
+      <button value="delete" class="btn-danger-solid">确认删除</button>
+    </div>
   </form>
 </dialog>
-<dialog id="settings" class="form-dialog" aria-label="引擎设置">
-  <h2>引擎设置</h2>
-  <form id="engine-settings">
-    <label>默认解析引擎 <select name="default_engine"></select></label>
-    <label>服务提供方 <select name="provider"></select></label>
-    <p id="provider-privacy"></p>
-    <label><input type="checkbox" name="enabled"> 启用远程解析</label>
-    <label>服务地址 <input name="base_url" type="url" required></label>
-    <label>API 密钥 <span id="key-hint"></span><input name="api_key" type="password" autocomplete="new-password"></label>
-    <label>并发数 <input name="max_concurrency" type="number" min="1" required></label>
-    <label><input name="allow_background_p2" type="checkbox"> 空闲时解析本章其余页面</label>
-    <p>远程引擎会接收待解析页的原图。书架现有 {{ documents|sum(attribute='meta.page_count') - documents|sum(attribute='ready') }} 页尚未解析。</p>
-    <label><input type="checkbox" name="acknowledge_privacy"> 我同意将所选页面发送到上述服务</label>
-    <div class="book-actions"><button>保存</button><button id="test-engine" type="button" aria-describedby="test-notice">测试连接</button></div>
-    <small id="test-notice"></small>
-    <output id="settings-status" class="form-status" role="status"></output>
-  </form>
-  <form method="dialog"><button>关闭</button></form>
-</dialog>
+
+{% include "_engine_dialog.html" %}
 {% endblock %}

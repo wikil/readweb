@@ -1,6 +1,21 @@
 {% extends "base.html" %}
 {% block title %}登录 · ReadWeb{% endblock %}
 {% block head %}<script type="module" src="/static/workbench.js"></script>{% endblock %}
-{% block body %}<main class="listing"><h1>登录 ReadWeb</h1>
-<form id="login-form"><label>访问口令 <input type="password" name="token" required autofocus autocomplete="current-password"></label> <button>登录</button><output id="login-status" role="status"></output></form>
-</main>{% endblock %}
+{% block body %}
+<main class="login-main">
+  <section class="login-card" aria-labelledby="login-heading">
+    <div>
+      <h1 id="login-heading" class="login-title">登录 ReadWeb</h1>
+      <p class="login-subtitle">请输入访问口令以进入书架与阅读工作台。</p>
+    </div>
+    <form id="login-form" class="login-form">
+      <label class="ui-field">
+        <span class="ui-field-label">访问口令</span>
+        <input class="ui-input" type="password" name="token" required autofocus autocomplete="current-password">
+      </label>
+      <button type="submit" class="btn-primary">登录</button>
+      <output id="login-status" class="login-status" role="status"></output>
+    </form>
+  </section>
+</main>
+{% endblock %}

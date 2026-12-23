@@ -1,5 +1,68 @@
-{% extends "base.html" %}{% block title %}{{ meta.title }} · 目录{% endblock %}
-{% block body %}<main class="listing">
-<h1>{{ meta.title }}</h1><p><a href="{{ resume }}">继续阅读</a></p>
-<h2>目录</h2><ul>{% for c in meta.chapters %}<li><a href="/read/{{ meta.doc_id }}/{{ c.slug }}">{{ c.title }}</a><small>第 {{ ranges[c.slug][0] }}–{{ ranges[c.slug][1] }} 页 · 已解析 {{ counts[c.slug] }} / {{ c.end_page-c.start_page+1 }}</small></li>{% endfor %}</ul>
-</main>{% endblock %}
+{% extends "base.html" %}
+{% block title %}{{ meta.title }} · 目录 · ReadWeb{% endblock %}
+{% block body %}
+<main class="contents-main">
+  <section class="contents-overview" aria-labelledby="contents-book-title">
+    <a class="contents-cover" href="{{ resume }}" aria-label="开始阅读 {{ meta.title }}">
+      <img src="/assets/{{ meta.doc_id }}/pages/1" width="112" height="150" alt="">
+    </a>
+    <div class="contents-overview-body">
+      <h1 id="contents-book-title" class="contents-title">{{ meta.title }}</h1>
+      <div class="contents-stats">
+        <span>共 {{ meta.page_count }} 页</span>
+        <span>已转为正文 {{ total_ready if total_ready is defined else (counts.values()|sum) }} / {{ meta.page_count }} 页</span>
+        {% if note_count %}<span>{{ note_count }} 条笔记</span>{% endif %}
+      </div>
+      <div class="contents-actions">
+        {% if has_progress %}
+        <a class="btn-primary" href="{{ resume }}">继续阅读{% if current_chapter_title %} · {{ current_chapter_title }}{% endif %}{% if current_page_label %} 第 {{ current_page_label }} 页{% endif %}</a>
+        {% else %}
+        <a class="btn-primary" href="{{ resume }}">从头开始阅读</a>
+        {% endif %}
+        <a class="btn-secondary" href="/">返回书架</a>
+      </div>
+    </div>
+  </section>
+
+  <section aria-labelledby="contents-toc-heading">
+    <h2 id="contents-toc-heading" class="contents-section-title">目录（{{ meta.chapters|length }} 章）</h2>
+    <ul class="contents-list">
+      {% for c in meta.chapters %}
+      {% set prog = chapter_progress.get(c.slug) if chapter_progress is defined else none %}
+      {% set ch_total = prog.total if prog else (c.end_page - c.start_page + 1) %}
+      {% set ch_ready = prog.ready if prog else counts[c.slug] %}
+      {% set ch_pct = prog.percent if prog else ((ch_ready / ch_total * 100)|round|int if ch_total else 0) %}
+      {% set is_curr = prog.is_current if prog else (current_chapter_slug == c.slug if current_chapter_slug is defined else false) %}
+      {% set sections = chapter_sections.get(c.slug) if chapter_sections is defined else [] %}
+      <li class="contents-item"{% if is_curr %} data-current="true"{% endif %}>
+        <div class="contents-row">
+          <div class="contents-row-main">
+            <a class="contents-row-link" href="/read/{{ meta.doc_id }}/{{ c.slug }}">{{ c.title }}</a>
+            {% if is_curr %}<span class="badge badge-default">上次读到这里</span>{% endif %}
+          </div>
+          <div class="contents-row-meta">
+            <span>第 {{ ranges[c.slug][0] }}–{{ ranges[c.slug][1] }} 页</span>
+            <span>已转为正文 {{ ch_ready }} / {{ ch_total }}</span>
+            <progress class="shelf-progress contents-row-progress" value="{{ ch_pct }}" max="100" aria-label="本章已转正文 {{ ch_pct }}%"></progress>
+          </div>
+        </div>
+        {% if sections %}
+        {% set min_sec_level = sections|map(attribute='level')|min %}
+        <details class="contents-sub">
+          <summary>展开 {{ sections|length }} 个小节</summary>
+          <ul class="contents-sub-list">
+            {% for s in sections %}
+            <li class="contents-sub-item" style="--depth: {{ [0, s.level - min_sec_level]|max }}">
+              <a href="{{ s.url }}">{{ s.title }}</a>
+              <span class="contents-sub-page">第 {{ s.label or s.page }} 页</span>
+            </li>
+            {% endfor %}
+          </ul>
+        </details>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+</main>
+{% endblock %}
