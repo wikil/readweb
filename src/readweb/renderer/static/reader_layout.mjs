@@ -1,6 +1,7 @@
 export const FOCAL = 0.22;
 const root = document.documentElement;
 const splitterWidth = 6;
+const splitRem = 60;
 const remSize = () => parseFloat(getComputedStyle(root).fontSize);
 
 export function focalY() {
@@ -78,7 +79,8 @@ export function createLayout(article) {
     const { w, rem, min, max } = dimensions();
     const ratio = compareRatio ?? (w < 72 * rem ? 0.40 : 0.46);
     compareWidth = Math.max(min, Math.min(max, ratio * w));
-    const wide = w >= (layout === "dual" || layout === "triple" ? 59 : 60) * rem;
+    const split = layout === "dual" || layout === "triple";
+    const wide = w >= (split ? splitRem - 1 : splitRem) * rem;
     const triple = layout === "triple";
     canDock = w >= (triple ? 95 : 96) * rem &&
       w - compareWidth - 15 * rem >= (triple ? 35 : 36) * rem;
@@ -192,6 +194,7 @@ export function createLayout(article) {
     start, setCompareOpen, toggleDock,
     get dockOpen() { return dockOpen; },
     get canDock() { return canDock; },
+    get canSplit() { return root.clientWidth >= splitRem * remSize(); },
     get layout() { return layout; },
   };
 }

@@ -333,6 +333,35 @@ def exercise(browser, name, origin, client, html, batches):
     expect(loc("#original-dialog")).to_be_visible()
     marked(2, right)
     p.keyboard.press("Escape")
+
+    size(960)
+    read(left)
+    box = loc(left).bounding_box()
+    p.keyboard.down("Alt")
+    p.mouse.move(box["x"] + 50, box["y"] + 80)
+    p.mouse.down()
+    p.mouse.move(box["x"] + 140, box["y"] + 80, steps=6)
+    p.mouse.up()
+    p.keyboard.up("Alt")
+    expect(loc("#original-dialog")).to_be_hidden()
+    assert p.evaluate("getSelection().toString().length > 0")
+    p.evaluate("getSelection().removeAllRanges()")
+
+    # Place the focal line strictly between paragraphs, outside either block.
+    assert p.evaluate("""async () => {
+      const a = $('#p0002-b01'), b = $('#p0002-b02');
+      scrollBy(0, (rect(a).bottom + rect(b).top) / 2 - focal());
+      await frames();
+      return rect(a).bottom < focal() && focal() < rect(b).top;
+    }""")
+    p.keyboard.press("Shift+p")
+    expect(loc("#original-dialog")).to_be_visible()
+    expect(loc(".pdf-page-number")).to_have_text("第 2 页")
+    if name == "chromium":
+        assert p.evaluate("document.documentElement.clientWidth < 960")
+        expect(loc('[data-action="pin"]')).to_have_js_property("hidden", True)
+    p.keyboard.press("Escape")
+    size(1440)
     read(left)
     p.evaluate("$('#rail-shortcut').checked=false")
     p.keyboard.press("Shift+p")
@@ -440,6 +469,8 @@ def exercise(browser, name, origin, client, html, batches):
     p.wait_for_timeout(230)
     browse(6)
     expect(loc(".pdf-follow")).to_have_text("已手动浏览第 6 页 · 回到当前第 2 页")
+    browse(2)
+    expect(loc(".pdf-follow")).to_have_text("已暂停自动跟随 · 回到当前第 2 页")
     paused = p.evaluate("vp().scrollTop")
     read("#p0003-b01 > li")
     expect(loc(".pdf-follow button")).to_have_text("回到当前第 3 页")

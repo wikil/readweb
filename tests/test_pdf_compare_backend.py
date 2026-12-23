@@ -144,6 +144,20 @@ def test_abort_after_image_skips_encoding(book, monkeypatch, abort):
     assert not (directory / "pages").exists()
 
 
+def test_standard_page_skips_render_after_middleware_disconnect(book, monkeypatch):
+    client, _, _, pages = book
+
+    async def consumed_disconnect(request):
+        request.scope["readweb.asset_disconnected"] = True
+        return False
+
+    render = Mock()
+    monkeypatch.setattr(Request, "is_disconnected", consumed_disconnect)
+    monkeypatch.setattr(adapter, "image", render)
+    assert client.get(f"{pages}/1").status_code == 499
+    render.assert_not_called()
+
+
 def test_asgi_disconnect_reaches_page_through_security_middleware(book, monkeypatch):
     client, _, _, pages = book
     rendered = Event()

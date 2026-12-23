@@ -77,7 +77,7 @@ function spatialIndex(article) {
     // For a selection, DOM order disambiguates both sides of a marker on
     // the same line. Whole-page translation may reorder the marker itself.
     let entry = entries[0], next;
-    if (!translated()) {
+    if (!translated() && (!range || block.contains(range.startContainer))) {
       for (const part of entries.slice(1)) {
         const after = range ? range.comparePoint(part.marker, 0) === -1
           : y >= part.marker.getBoundingClientRect().top;
@@ -161,9 +161,12 @@ function pageFlow(viewport, root, first, sizes, labels) {
     stageFor(page).prepend(img);
     mounted.set(page, img);
   }
-  function unload(page) {
+  function cancelPending(page) {
     pending.get(page)?.removeAttribute("src");
     pending.delete(page);
+  }
+  function unload(page) {
+    cancelPending(page);
     const img = mounted.get(page);
     img.removeAttribute("src");
     img.remove();
@@ -227,7 +230,9 @@ function pageFlow(viewport, root, first, sizes, labels) {
     timer = setTimeout(() => {
       for (const [page, img] of mounted) {
         const url = urlFor(page);
-        if (url === img.getAttribute("src") || url === pending.get(page)?.getAttribute("src")) continue;
+        if (url === pending.get(page)?.getAttribute("src")) continue;
+        cancelPending(page);
+        if (url === img.getAttribute("src")) continue;
         const next = new Image();
         pending.set(page, next);
         next.src = url;
@@ -272,7 +277,6 @@ export function startCompare(article, controller) {
   const sizes = JSON.parse(pageSizes), labels = JSON.parse(pageLabels);
   const flow = pageFlow(viewport, pagesRoot, first, sizes, labels);
   const dark = matchMedia("(prefers-color-scheme: dark)");
-  const wide = matchMedia("(min-width: 60rem)");
   let layout = "closed", active = false, zoom = 1, fitMode = "width";
   let lastHeight, lastWidth, returnFocus, pinSnapshot;
   const banner = viewer.querySelector(".pdf-follow");
@@ -409,7 +413,7 @@ export function startCompare(article, controller) {
       returnFocus = document.activeElement;
       dialog.showModal();
     }
-    button("pin").hidden = host !== dialog || layout !== "closed" || !wide.matches;
+    button("pin").hidden = host !== dialog || layout !== "closed" || !controller.canSplit;
     active = true;
     flow.start();
     if (state) measure(state);
@@ -452,7 +456,8 @@ export function startCompare(article, controller) {
     manualPage = page;
     banner.hidden = !page;
     if (!page) return;
-    banner.querySelector("span").textContent = "已手动浏览第 " + page + " 页 · ";
+    banner.querySelector("span").textContent = page === reading.page
+      ? "已暂停自动跟随 · " : "已手动浏览第 " + page + " 页 · ";
     resume.textContent = "回到当前第 " + reading.page + " 页";
     resume.dataset.page = reading.page;
   }
@@ -567,7 +572,7 @@ export function startCompare(article, controller) {
     return locate({ page, bbox: box(link.dataset.bbox || link.dataset.nextBbox) });
   }
   article.addEventListener("click", event => {
-    if (!event.altKey || event.detail !== 1 || event.defaultPrevented ||
+    if (!event.altKey || event.detail !== 1 || event.defaultPrevented || !getSelection().isCollapsed ||
         event.target.closest("a,button,[data-source]")) return;
     locate(index.atPoint(event.target, event.clientY));
   });
@@ -670,7 +675,7 @@ export function startCompare(article, controller) {
         !(event.target instanceof Element) || event.target.isContentEditable ||
         event.target.closest("input,textarea,select,[role=textbox]") || document.querySelector("dialog[open]")) return;
     event.preventDefault();
-    if (event.shiftKey) locate(index.focal());
+    if (event.shiftKey) locate(index.focal() ?? reading ?? viewportPage(article));
     else controller.setCompareOpen(layout === "closed");
   });
 

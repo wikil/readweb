@@ -1006,16 +1006,18 @@ def create_app(
         checked_page(meta, page)
         headers = {"Cache-Control": "private, max-age=31536000, immutable"}
 
-        async def check_active() -> None:
+        async def check_connected() -> None:
             if await request.is_disconnected() or request.scope.get(
                 "readweb.asset_disconnected"
             ):
                 raise HTTPException(499)
+
+        async def check_active() -> None:
+            await check_connected()
             check_asset(doc_id, directory)
 
         def render_standard() -> Path:
-            if anyio.from_thread.run(request.is_disconnected):
-                raise HTTPException(499)
+            anyio.from_thread.run(check_connected)
             return page_image(
                 directory, page, lambda action: asset_commit(doc_id, directory, action)
             )
