@@ -160,6 +160,8 @@ def exercise(browser, client, state, name):
         == 28
     )
     loc("#notes-tab").click()
+    expect(loc("#note-empty")).to_be_visible()
+    expect(loc("#note-filters")).to_be_hidden()
     p.evaluate("watch()")
     for a, b in [("#p0002-b01", "#p0004-b01"), ("#p0004-b01", "#p0006-b01")]:
         p.evaluate("([a,b])=>sel(a,b)", [a, b])
@@ -202,19 +204,38 @@ def exercise(browser, client, state, name):
     wait_group("flash", 0)
     assert p.evaluate("location.hash") == "#ann-" + first["id"]
     edit_first()
+    # Inline delete confirmation (no native window.confirm); cancel keeps the note.
+    loc("#delete-note").click()
+    expect(loc("#note-delete-bar")).to_be_visible()
+    assert len(rows()) == 1
+    loc("#note-delete-cancel").click()
+    expect(loc("#note-delete-bar")).to_be_hidden()
+    loc("#delete-note").click()
+    expect(loc("#note-delete-bar")).to_be_visible()
     # Two synchronous clicks while the first DELETE is still in flight.
-    assert (
-        p.evaluate("""()=>{
-      const original=window.confirm, button=document.querySelector('#delete-note');
-      let count=0;
-      window.confirm=()=>{count++;return true};
-      try { button.click(); button.click(); return count; }
-      finally { window.confirm=original; }
+    p.evaluate("""()=>{
+      const btn=document.querySelector('#note-delete-confirm');
+      btn.click(); btn.click();
     }""")
-        == 1
-    )
     wait_group("green", 0)
     assert not rows() and p.evaluate("mutations") == 0
+
+    # Pure highlight delete shows 5s Undo toast and restores on click.
+    p.evaluate("sel('#p0001-b01','#p0001-b01',0,5)")
+    click_color("yellow")
+    wait_group("yellow", 1)
+    edit_first()
+    loc("#delete-note").click()
+    wait_group("yellow", 0)
+    assert not rows()
+    expect(loc("#note-toast")).to_contain_text("已删除高亮")
+    loc("#note-toast button").click()
+    wait_group("yellow", 1)
+    assert len(rows()) == 1
+    edit_first()
+    loc("#delete-note").click()
+    wait_group("yellow", 0)
+    assert not rows()
 
     # A partial MathML selection expands to the whole formula, including on WebKit.
     p.evaluate("sel('.math-inline mi','.math-inline mi',0,1)")
@@ -252,16 +273,30 @@ def exercise(browser, client, state, name):
     expect(loc("#note-editor output")).to_have_text("已保存")
     loc("#close-note").click()
     expect(loc("#note-list li")).to_have_count(3)
+    expect(loc("#note-empty")).to_be_hidden()
+    expect(loc("#note-filters")).to_be_hidden()
     expect(loc("#note-list li").first).to_contain_text("original words")
+    # Search/filter toolbar appears once chapter has > 8 annotations.
+    extra_ids = [add(f"filler-note-{i}", 1) for i in range(6)]
+    p.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    expect(loc("#note-list li")).to_have_count(9)
+    expect(loc("#note-filters")).to_be_visible()
     loc("#only-notes").check()
     expect(loc("#note-list li")).to_have_count(1)
     loc("#only-notes").uncheck()
     loc("#note-color").select_option("pink")
+    # #add-note remembered the previous highlight color ("pink"), matching both stitched and "Test sync".
+    expect(loc("#note-list li")).to_have_count(2)
+    loc("#note-color").select_option("blue")
     expect(loc("#note-list li")).to_have_count(1)
     loc("#note-color").select_option("")
     loc("#note-search").fill("sync")
     expect(loc("#note-list li")).to_have_count(1)
     loc("#note-search").fill("")
+    for eid in extra_ids:
+        client.delete(API + "/" + eid)
+    p.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    expect(loc("#note-list li")).to_have_count(3)
     assert p.evaluate("mutations") == 0
 
     # Only extensions mutate the article in this part.
@@ -282,7 +317,7 @@ def exercise(browser, client, state, name):
       text.splitText(6); const old=text.nextSibling; old.splitText(14); old.replaceWith(h)
     }""")
     p.wait_for_function(
-        "CSS.highlights.get('rw-yellow')?.values().next().value.startContainer===h.firstChild"
+        "[...(CSS.highlights.get('rw-pink')||[])].some(r=>r.startContainer===h.firstChild)"
     )
     p.evaluate("""()=>{
       const t=document.createElement('font'); t.className='immersive-translate-target';
@@ -437,14 +472,15 @@ def exercise(browser, client, state, name):
     p.once("dialog", lambda d: d.accept())
     p.locator(".notes-import input").set_input_files(upload)
     expect(p.locator("#upload-status")).to_contain_text("跳过 3 条")
+    p.locator(".card-menu summary").click()
     p.locator(".delete-book").click()
     expect(p.locator("#delete-dialog")).to_contain_text(
-        "该书包含 5 条高亮/笔记，删除后不可恢复"
+        "该书包含 5 条高亮或笔记，删除后不可恢复"
     )
     expect(p.locator("#delete-dialog a")).to_have_attribute(
         "href", API + "/export?format=markdown"
     )
-    p.locator("[value=cancel]").click()
+    p.locator("#delete-dialog").get_by_role("button", name="取消").click()
     assert len(rows()) == 5
     p.close()
 

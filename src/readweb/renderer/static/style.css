@@ -1,15 +1,8 @@
-:root {
-  color-scheme: light dark;
-  --canvas: #faf8f5;
-  --surface: #f2efe9;
-  --ink: #1c1b18;
-  --secondary: #65625b;
-  --faint: #948e83;
-  --line: #e6e1d8;
-  --accent: #9a4a17;
-  --serif: Charter, "Source Serif 4", Georgia, "Songti SC", serif;
-  --sans: -apple-system, BlinkMacSystemFont, Inter, "PingFang SC", sans-serif;
-}
+/* ReadWeb Reading Typography, Layout Grid, PDF Compare & Annotations
+ * Colors, radii, buttons, forms, menus & dialog tokens live in ui.css.
+ * Do NOT redeclare static --canvas/--surface/--ink/--accent hexes here.
+ */
+
 * {
   box-sizing: border-box;
 }
@@ -30,13 +23,15 @@ a:focus-visible,
 button:focus-visible,
 summary:focus-visible {
   outline: 2px solid var(--accent);
-  outline-offset: 3px;
+  outline-offset: 2px;
 }
+
+/* Fallback header style for non-workbench pages not using .site-header */
 header {
   display: flex;
   align-items: center;
   gap: 1rem;
-  padding: 1rem clamp(1rem, 4vw, 4rem);
+  padding: 0.85rem clamp(1rem, 4vw, 4rem);
   border-bottom: 1px solid var(--line);
   color: var(--secondary);
 }
@@ -48,6 +43,7 @@ header a:first-child {
   font: 700 1.35rem var(--serif);
   color: var(--ink);
 }
+
 .listing {
   width: min(calc(100% - 3rem), 66ch);
   margin: auto;
@@ -86,6 +82,7 @@ h1 {
 }
 .chapter-heading {
   padding-top: 1.5rem;
+  font: 1rem/1.55 var(--sans);
 }
 .chapter-heading:not(:has(~ article > section[data-slot])) small {
   display: none;
@@ -95,9 +92,10 @@ h1 {
   margin: 0 0 0.25rem;
 }
 button { cursor: pointer; }
+
 article {
   line-height: 1.72;
-  padding-bottom: 6rem;
+  padding-bottom: 3rem;
   overflow-wrap: break-word;
 }
 article p {
@@ -123,7 +121,7 @@ pre,
 .slice-placeholder {
   background: var(--surface);
   padding: 1rem;
-  border-radius: 0.35rem;
+  border-radius: var(--radius-sm, 6px);
 }
 pre,
 table,
@@ -142,6 +140,7 @@ th {
   border: 1px solid var(--line);
   padding: 0.35em 0.6em;
 }
+
 .page-marker {
   color: var(--faint);
   text-decoration: none;
@@ -156,20 +155,42 @@ th {
 .page-marker:focus-visible {
   color: var(--ink);
 }
-.notice,
+
+/* Suspicious page notice & fallback block marker */
 [data-flag] {
   border-inline-start: 2px solid var(--accent);
   padding-inline-start: 0.7rem;
 }
 .notice {
-  font: 0.88rem var(--sans);
-  margin: 0.75rem 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem 0.65rem;
+  border-inline-start: 3px solid var(--status-warn, var(--accent));
+  background: var(--status-warn-bg, var(--surface));
+  color: var(--ink);
+  font: 0.875rem/1.4 var(--sans);
+  margin: 0.9rem 0;
+  padding: 0.55rem 0.8rem;
+  border-radius: var(--radius-sm, 6px);
 }
-.notice button,
-.equation button {
-  border: 0;
-  background: transparent;
+.notice button {
+  border: 1px solid var(--line-strong, var(--line));
+  background: var(--surface-raised, var(--canvas));
+  color: var(--ink);
+  font: 500 0.8rem/1.2 var(--sans);
+  padding: 0.25rem 0.55rem;
+  border-radius: var(--radius-sm, 6px);
 }
+.notice button:hover:not(:disabled) {
+  background: var(--surface);
+}
+.notice button:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+/* Equations: soften 看原页 trigger on desktop, always visible on touch */
 .equation {
   display: flex;
   align-items: center;
@@ -185,121 +206,381 @@ th {
   font-size: 0.92em;
   white-space: nowrap;
 }
+.equation button {
+  border: 0;
+  background: transparent;
+  color: var(--secondary);
+  font: 0.78rem/1.2 var(--sans);
+  padding: 0.2rem 0.45rem;
+  border-radius: var(--radius-sm, 6px);
+  opacity: 0.25;
+  transition: opacity 150ms ease, color 150ms ease, background-color 150ms ease;
+  white-space: nowrap;
+}
 .equation button::before {
-  content: "核对原式";
+  content: "看原页";
+}
+.equation:hover button,
+.equation:focus-within button,
+.equation button:focus-visible {
+  opacity: 1;
+  color: var(--accent);
+}
+.equation button:hover {
+  background: var(--surface);
+}
+@media (pointer: coarse) {
+  .equation button {
+    opacity: 1;
+  }
 }
 .math-error {
   color: var(--accent);
 }
+
+/* Placeholder states & breathing progress bar (zero text nodes inside section) */
 .slice-placeholder {
+  position: relative;
   margin: 1rem 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
 }
 .slice-placeholder::before {
   content: attr(data-state-label);
   display: block;
   margin-bottom: 0.5rem;
+  font: 500 0.85rem/1.4 var(--sans);
+  color: var(--secondary);
+}
+.slice-placeholder[data-placeholder-state="disabled"]::before {
+  color: var(--status-warn, var(--accent));
+}
+.slice-placeholder[data-placeholder-state="error"]::before {
+  color: var(--status-error, var(--accent));
+}
+.slice-placeholder[data-placeholder-state="parsing"]::after {
+  content: "";
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  width: 100%;
+  height: 2px;
+  background: var(--accent);
+  opacity: 0.85;
+  animation: rw-breathe 1.6s ease-in-out infinite;
+}
+@keyframes rw-breathe {
+  0%, 100% { opacity: 0.25; transform: scaleX(0.35); transform-origin: left center; }
+  50% { opacity: 0.9; transform: scaleX(1); transform-origin: left center; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .slice-placeholder[data-placeholder-state="parsing"]::after {
+    animation: none;
+    opacity: 0.65;
+    transform: none;
+  }
+}
+.placeholder-actions {
+  display: none;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.65rem;
+}
+.slice-placeholder[data-placeholder-state="disabled"] .placeholder-actions,
+.slice-placeholder[data-placeholder-state="error"] .placeholder-actions {
+  display: flex;
+}
+.placeholder-enable,
+.placeholder-retry {
+  display: none;
+}
+.slice-placeholder[data-placeholder-state="disabled"] .placeholder-enable {
+  display: inline-flex;
+}
+.slice-placeholder[data-placeholder-state="error"] .placeholder-retry {
+  display: inline-flex;
+}
+.placeholder-enable::before {
+  content: "开启服务";
+}
+.placeholder-retry::before {
+  content: "重试";
 }
 article, .slice-placeholder { overflow-anchor: none; }
+.slice-placeholder > img {
+  display: block;
+  margin-inline: auto;
+}
 
-.bookshelf { width: min(100% - 2rem, 64rem); margin: 3rem auto; }
-.shelf-heading, .book-actions {
-  display: flex;
-  align-items: center;
-  gap: 0.85rem;
-  flex-wrap: wrap;
-}
-.shelf-heading { justify-content: space-between; }
-.upload-zone {
-  display: grid;
-  justify-items: center;
-  gap: 0.35rem;
-  padding: 2rem;
-  border: 1px dashed var(--accent);
-  border-radius: 0.65rem;
-  background: var(--surface);
-  cursor: pointer;
-  position: relative;
-}
-.upload-zone.dragging, .upload-zone:focus-within { outline: 2px solid var(--accent); }
-.upload-zone input { position: absolute; inset: 0; opacity: 0; width: 100%; cursor: pointer; }
-.book-grid {
-  list-style: none;
-  padding: 0;
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 23rem), 1fr));
-  gap: 1rem;
-}
-.book { display: flex; gap: 1rem; padding: 1rem; border: 1px solid var(--line); border-radius: 0.65rem; }
-.book .cover { width: 5.875rem; flex: none; }
-.book .cover img { display: block; border: 1px solid var(--line); border-radius: 0.2rem; }
-.book h2 { font-size: 1rem; margin: 0 0 0.3rem; overflow-wrap: anywhere; }
-.book progress { display: block; width: 100%; margin: 0.5rem 0; accent-color: var(--accent); }
-.book-actions button { font: inherit; }
-.form-dialog { width: min(100% - 2rem, 32rem); }
-.form-dialog:not([open]) { display: none; }
-.form-dialog form { display: grid; gap: 0.75rem; position: static; }
-.form-dialog form + form { margin-top: 0.75rem; }
-.form-dialog label { display: grid; gap: 0.25rem; }
-.form-dialog label:has(input[type="checkbox"]) { display: flex; gap: 0.5rem; }
-.form-dialog input:not([type="checkbox"]), .form-dialog select { width: 100%; }
-.form-status { display: block; margin-top: 0.5rem; }
 /* Keep the fixed fragment margin and compensate only for extra notice rows. */
 html:has(.reader-bar) {
   scroll-padding-top: max(0px, var(--bar-height, 0px) - 3.75rem);
 }
-/* Measure 66ch in the same typeface as the article, even with the rail closed. */
+
+/* Measure uses --reader-measure (default 66ch) & font-size uses --reader-font-size */
 .reader-shell {
+  --reader-measure-eff: var(--reader-measure, 66ch);
+  --reading-column: 2;
   display: grid;
-  grid-template-columns: 1fr min(66ch, calc(100% - 3rem)) 1fr;
+  grid-template-columns: 1fr min(var(--reader-measure-eff), calc(100% - 3rem)) 1fr;
   align-items: start;
-  font: clamp(1.03125rem, 0.93rem + 0.3vw, 1.125rem)/1.55 var(--serif);
+  font: var(--reader-font-size, clamp(1.03125rem, 0.93rem + 0.3vw, 1.125rem))/1.55 var(--serif);
 }
 .reader-shell > main {
-  grid-area: 1 / 2;
+  grid-row: 1;
+  grid-column: var(--reading-column);
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.chapter-heading { font: 1rem/1.55 var(--sans); }
+
+/* Chapter Pager: strictly OUTSIDE </main>, row 2 of .reader-shell */
+.chapter-pager {
+  grid-row: 2;
+  grid-column: var(--reading-column);
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 0.75rem;
+  margin: 0 0 4.5rem;
+  padding-top: 1.75rem;
+  border-top: 1px solid var(--line);
+  font: 0.875rem/1.4 var(--sans);
+}
+.chapter-pager-slot {
+  display: flex;
+  min-width: 0;
+}
+.chapter-pager-next {
+  justify-content: flex-end;
+}
+.chapter-pager-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  width: 100%;
+  padding: 0.85rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md, 10px);
+  background: var(--surface-raised, var(--surface));
+  color: var(--ink);
+  text-decoration: none;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+.chapter-pager-next .chapter-pager-card {
+  align-items: flex-end;
+  text-align: right;
+}
+.chapter-pager-card:hover {
+  border-color: var(--line-strong, var(--accent));
+  background: var(--surface);
+}
+.chapter-pager-dir {
+  font-size: 0.75rem;
+  color: var(--secondary);
+}
+.chapter-pager-title {
+  font: 600 0.95rem/1.3 var(--serif);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.chapter-pager-meta {
+  font-size: 0.75rem;
+  color: var(--faint);
+}
+.chapter-pager-end {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+@media (max-width: 40rem) {
+  .chapter-pager {
+    grid-template-columns: 1fr;
+  }
+  .chapter-pager-next {
+    justify-content: stretch;
+  }
+  .chapter-pager-next .chapter-pager-card {
+    align-items: flex-start;
+    text-align: left;
+  }
+}
+
+/* Single-tier sticky reader bar (~48px) */
 .reader-bar {
   position: sticky;
   top: 0;
   z-index: 20;
   background: var(--canvas);
   border-bottom: 1px solid var(--line);
-  font: 0.875rem/1.5 var(--sans);
-}
-.reader-controls, .reader-notice {
-  width: min(100% - 1rem, 48rem);
-  margin: auto;
+  font: 0.875rem/1.4 var(--sans);
 }
 .reader-controls {
   display: flex;
   align-items: center;
-  gap: clamp(0.2rem, 1vw, 0.875rem);
-  min-height: 3.25rem;
+  gap: 0.35rem;
+  min-height: 48px;
+  padding-inline: clamp(0.5rem, 2vw, 1.25rem);
   white-space: nowrap;
 }
-.reader-controls output {
-  flex: 1;
+.reader-icon-btn {
+  min-width: 34px;
+  padding-inline: 0.45rem;
+  font-size: 1rem;
+  color: var(--ink);
+}
+.reader-crumbs {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--secondary);
+  font-size: 0.85rem;
+}
+.reader-crumbs a {
+  color: inherit;
+  text-decoration: none;
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.reader-crumbs a:hover {
+  color: var(--ink);
+}
+.reader-crumb-home {
+  flex: none;
+  white-space: nowrap;
+}
+.reader-crumb-book {
+  max-width: 18rem;
+}
+.reader-crumb-chapter {
+  flex: 0 2 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--ink);
+  font-weight: 500;
+}
+.reader-crumb-sep {
+  flex: none;
+  color: var(--faint);
+}
+.reader-actions-right {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex: none;
+  margin-inline-start: auto;
+}
+.reader-page-trigger {
   font-variant-numeric: tabular-nums;
+  color: var(--secondary);
+  min-width: 4.5rem;
+  padding-inline: 0.55rem;
 }
-.reader-controls button, .reader-rail button, .reader-controls a {
+.reader-page-trigger:hover {
+  color: var(--ink);
+}
+.reader-status-capsule {
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: 0.78rem;
+}
+.reader-status-capsule[hidden] {
+  display: none;
+}
+.reader-prefs-btn {
+  font-family: var(--serif);
+  font-weight: 600;
+  font-size: 0.92rem;
+  padding-inline: 0.55rem;
+}
+.reader-bar button:hover,
+.reader-rail :is(button, a):hover {
+  background: var(--surface);
+}
+
+/* 2px chapter reading progress micro-line driven via CSS scaleX */
+.reader-progress-track {
+  position: relative;
+  height: 2px;
   background: transparent;
-  border: 0;
-  border-radius: 0.35rem;
-  padding: 0.45rem clamp(0.2rem, 1vw, 0.7rem);
-  font: inherit;
-  text-decoration: none;
+  overflow: hidden;
+  pointer-events: none;
 }
-.reader-bar button:hover, .reader-controls a:hover,
-.reader-rail :is(button, a):hover { background: var(--surface); }
-.reader-notice { background: var(--surface); padding: 0.5rem 0.75rem; }
-.reader-notice button { margin-left: 0.65rem; }
+.reader-progress-bar {
+  position: absolute;
+  inset: 0;
+  background: var(--accent);
+  transform-origin: left center;
+  transform: scaleX(0);
+  opacity: 0.72;
+  will-change: transform;
+}
+
+.reader-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.65rem;
+  max-width: 56rem;
+  margin: 0 auto;
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+  padding: 0.45rem 0.9rem;
+  font-size: 0.85rem;
+}
+.reader-notice[hidden] {
+  display: none;
+}
+
+/* Narrow <= 640px: keep [☰] [第 N 页] [原页] [⋯] with zero overflow */
+@media (max-width: 40rem) {
+  .reader-controls {
+    gap: 0.25rem;
+    padding-inline: 0.4rem;
+  }
+  .reader-crumbs,
+  .reader-prefs-btn {
+    display: none;
+  }
+  .reader-actions-right {
+    flex: 1 1 auto;
+    min-width: 0;
+    justify-content: flex-end;
+    gap: 0.2rem;
+  }
+  .reader-page-trigger {
+    margin-inline-end: auto;
+    min-width: 0;
+    max-width: 45vw;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .reader-status-capsule {
+    width: 28px;
+    min-width: 28px;
+    max-width: 28px;
+    height: 28px;
+    min-height: 28px;
+    gap: 0;
+    padding: 0;
+    justify-content: center;
+    overflow: hidden;
+  }
+  .reader-status-capsule .status-label {
+    display: none;
+  }
+}
+
+/* Sidebar rail: spans full height of .reader-shell (row 1 / -1) */
 .reader-rail {
-  grid-area: 1 / 1;
+  grid-row: 1 / -1;
+  grid-column: 1;
   min-width: 0;
   width: min(100%, 22rem);
   justify-self: end;
@@ -319,25 +600,32 @@ html:has(.reader-bar) {
   gap: 0.65rem;
   min-height: 0;
 }
-.rail-tabs, :is(.rail-scope,.note-scope) { display: flex; gap: 0.25rem; }
+.rail-tabs, :is(.rail-scope, .note-scope) { display: flex; gap: 0.25rem; }
 .rail-tabs { border-bottom: 1px solid var(--line); }
-.rail-tabs button, :is(.rail-scope,.note-scope) button { color: inherit; }
+.rail-tabs button, :is(.rail-scope, .note-scope) button {
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-sm, 6px);
+  padding: 0.45rem 0.6rem;
+  font: inherit;
+}
 .rail-tabs [aria-selected="true"] {
   color: var(--ink);
   font-weight: 600;
   box-shadow: inset 0 -2px var(--accent);
 }
 #rail-close { margin-left: auto; font-size: 1.15rem; line-height: 1; }
-:is(.rail-scope,.note-scope) { background: var(--surface); border-radius: 0.5rem; padding: 0.2rem; }
-:is(.rail-scope,.note-scope) button { flex: 1; font-size: 0.825rem; padding-inline: 0; }
-:is(.rail-scope,.note-scope) [aria-pressed="true"] { color: var(--accent); background: var(--canvas); }
+:is(.rail-scope, .note-scope) { background: var(--surface); border-radius: 0.5rem; padding: 0.2rem; }
+:is(.rail-scope, .note-scope) button { flex: 1; font-size: 0.825rem; padding-inline: 0; }
+:is(.rail-scope, .note-scope) [aria-pressed="true"] { color: var(--accent); background: var(--canvas); }
 #toc-filter {
   font: inherit;
   padding: 0.45rem 0.65rem;
   background: var(--canvas);
   color: var(--ink);
   border: 1px solid var(--line);
-  border-radius: 0.4rem;
+  border-radius: var(--radius-sm, 6px);
   min-width: 0;
 }
 .reader-rail ul {
@@ -352,7 +640,7 @@ html:has(.reader-bar) {
   padding: 0.4rem 0.5rem;
   padding-inline-start: calc(0.5rem + min(40%, var(--depth) * 0.9rem));
   color: inherit;
-  border-radius: 0.35rem;
+  border-radius: var(--radius-sm, 6px);
   text-decoration: none;
 }
 .reader-rail [aria-current="location"] {
@@ -361,40 +649,53 @@ html:has(.reader-bar) {
   box-shadow: inset 2px 0 var(--accent);
 }
 .rail-hint { margin: 0.5rem; }
-.rail-shortcut { accent-color: var(--accent); display: flex; gap: 0.25rem; font-size: 0.8rem; }
+.rail-shortcut {
+  accent-color: var(--accent);
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.85rem;
+  color: var(--ink);
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--line);
+}
+
 dialog.rail-drawer {
   margin: 0;
   width: min(88vw, 22rem);
   height: 100dvh;
   max-height: 100dvh;
   padding: 0;
+  border: 0;
+  border-inline-end: 1px solid var(--line);
   background: var(--canvas);
+  color: var(--ink);
+}
+dialog.rail-drawer::backdrop {
+  background: var(--backdrop, #0009);
 }
 .rail-drawer .reader-rail { position: static; max-height: 100%; margin: 0; padding: 1rem; }
 html:not([data-workbench]):has(.rail-drawer[open]) { overflow: hidden; }
-.slice-placeholder > img {
-  display: block;
-  margin-inline: auto;
-}
-dialog {
+
+/* Scoped Original Page Viewer Dialog (NO global dialog form leak!) */
+dialog#original-dialog {
   color: var(--ink);
   background: var(--surface);
   width: min(90vw, 56rem);
   max-height: 90vh;
   border: 1px solid var(--line);
+  border-radius: var(--radius-md, 10px);
   padding: 0.75rem;
 }
-dialog::backdrop {
-  background: #0009;
+dialog#original-dialog::backdrop {
+  background: var(--backdrop, #0009);
 }
-dialog form {
+dialog#original-dialog > form {
   text-align: right;
   position: sticky;
   top: 0;
   z-index: 1;
-}
-dialog button {
-  padding: 0.4em 1em;
+  margin-bottom: 0.5rem;
 }
 .original {
   position: relative;
@@ -409,6 +710,160 @@ dialog button {
   background: #dc96342b;
   pointer-events: none;
 }
+
+/* Reader Popovers & Dialogs */
+.prefs-popover {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  width: min(280px, calc(100vw - 16px));
+  padding: 0.85rem;
+  border: 1px solid var(--line-strong, var(--line));
+  border-radius: var(--radius-md, 10px);
+  background: var(--surface-raised, var(--canvas));
+  color: var(--ink);
+  box-shadow: var(--shadow-md, 0 6px 24px #0002);
+  font: 0.85rem/1.4 var(--sans);
+}
+.prefs-popover:popover-open {
+  display: grid;
+  gap: 0.8rem;
+}
+.prefs-group {
+  display: grid;
+  gap: 0.4rem;
+}
+.prefs-label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--secondary);
+}
+.prefs-segmented {
+  display: flex;
+  gap: 0.25rem;
+  padding: 0.2rem;
+  background: var(--surface);
+  border-radius: var(--radius-sm, 6px);
+}
+.prefs-segmented button {
+  flex: 1;
+  border: 0;
+  background: transparent;
+  color: var(--secondary);
+  font: 500 0.8rem/1.2 var(--sans);
+  padding: 0.4rem 0.25rem;
+  border-radius: calc(var(--radius-sm, 6px) - 2px);
+}
+.prefs-segmented button:hover {
+  color: var(--ink);
+}
+.prefs-segmented button[aria-pressed="true"] {
+  background: var(--surface-raised, var(--canvas));
+  color: var(--ink);
+  box-shadow: var(--shadow-sm, 0 1px 2px #0001);
+}
+
+.reader-menu-popover {
+  min-width: 248px;
+}
+.reader-menu-items {
+  display: grid;
+  gap: 2px;
+}
+
+.jump-form {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+.jump-form .ui-input {
+  flex: 1 1 auto;
+}
+.jump-results {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.3rem;
+}
+.jump-result-item {
+  display: block;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm, 6px);
+  color: var(--ink);
+  text-decoration: none;
+  font-size: 0.875rem;
+}
+.jump-result-item:hover {
+  background: var(--surface);
+  border-color: var(--line-strong, var(--accent));
+}
+.jump-empty {
+  color: var(--secondary);
+  font-size: 0.85rem;
+  padding: 0.35rem 0;
+}
+
+.task-confirm-body {
+  margin: 0;
+  font-size: 0.9rem;
+  color: var(--ink);
+}
+.task-confirm-meta {
+  margin: 0;
+  padding: 0.55rem 0.75rem;
+  border-radius: var(--radius-sm, 6px);
+  background: var(--surface);
+  color: var(--secondary);
+  font-size: 0.82rem;
+  line-height: 1.5;
+}
+.task-confirm-warning {
+  margin: 0;
+  padding: 0.55rem 0.75rem;
+  border-radius: var(--radius-sm, 6px);
+  background: var(--status-warn-bg, var(--surface));
+  color: var(--status-warn, var(--accent));
+  font-size: 0.82rem;
+  font-weight: 500;
+}
+
+.shortcuts-list {
+  margin: 0;
+  display: grid;
+  gap: 0.55rem;
+}
+.shortcuts-list > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  font-size: 0.875rem;
+}
+.shortcuts-list dt {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  color: var(--ink);
+}
+.shortcuts-list dd {
+  margin: 0;
+  color: var(--secondary);
+}
+kbd {
+  display: inline-block;
+  min-width: 1.5rem;
+  padding: 0.15rem 0.4rem;
+  border: 1px solid var(--line-strong, var(--line));
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  background: var(--surface-raised, var(--surface));
+  color: var(--ink);
+  font: 600 0.78rem/1.2 var(--mono);
+  text-align: center;
+}
+
 @media (max-width: 40rem) {
   .listing li {
     display: block;
@@ -420,21 +875,21 @@ dialog button {
     width: calc(100% - 2.25rem);
   }
 }
+
+/* Dark theme crops & highlight tokens: respond to BOTH OS preference AND manual data-theme */
+:root[data-theme="dark"] [data-crop-kind="graphic"] {
+  background: #eae8e3;
+  border-radius: 3px;
+}
+:root[data-theme="dark"] [data-crop-kind="text"] {
+  filter: invert(1) hue-rotate(180deg) brightness(0.85);
+}
 @media (prefers-color-scheme: dark) {
-  :root {
-    --canvas: #161618;
-    --surface: #1f1f23;
-    --ink: #e4e4e7;
-    --secondary: #9e9ea8;
-    --faint: #6e6e7a;
-    --line: #2c2c32;
-    --accent: #e08a4b;
-  }
-  [data-crop-kind="graphic"] {
+  :root:not([data-theme="light"]) [data-crop-kind="graphic"] {
     background: #eae8e3;
     border-radius: 3px;
   }
-  [data-crop-kind="text"] {
+  :root:not([data-theme="light"]) [data-crop-kind="text"] {
     filter: invert(1) hue-rotate(180deg) brightness(0.85);
   }
 }
@@ -446,14 +901,21 @@ dialog button {
   --rw-pink: rgba(224, 128, 148, 0.30);
   --rw-flash: rgba(245, 155, 48, 0.55);
 }
+:root[data-theme="dark"] {
+  --rw-yellow: rgba(218, 172, 48, 0.28);
+  --rw-green: rgba(88, 166, 108, 0.28);
+  --rw-blue: rgba(88, 148, 214, 0.28);
+  --rw-pink: rgba(206, 104, 128, 0.28);
+}
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --rw-yellow: rgba(218, 172, 48, 0.28);
     --rw-green: rgba(88, 166, 108, 0.28);
     --rw-blue: rgba(88, 148, 214, 0.28);
     --rw-pink: rgba(206, 104, 128, 0.28);
   }
 }
+
 ::highlight(rw-yellow) { background-color: var(--rw-yellow); }
 ::highlight(rw-green) { background-color: var(--rw-green); }
 ::highlight(rw-blue) { background-color: var(--rw-blue); }
@@ -464,6 +926,7 @@ dialog button {
 [data-color="blue"] { --swatch: var(--rw-blue); }
 [data-color="pink"] { --swatch: var(--rw-pink); }
 [data-color="flash"] { --swatch: var(--rw-flash); }
+
 #note-overlay {
   position: absolute;
   inset: 0 auto auto 0;
@@ -486,18 +949,31 @@ dialog button {
   max-height: calc(100dvh - 1rem);
   background: var(--canvas);
   color: var(--ink);
-  border-radius: 0.75rem;
-  border: 1px solid var(--line);
-  box-shadow: 0 6px 28px #0002;
+  border-radius: var(--radius-md, 10px);
+  border: 1px solid var(--line-strong, var(--line));
+  box-shadow: var(--shadow-md, 0 6px 28px #0002);
   font: 0.875rem/1.5 var(--sans);
 }
-#note-toast { z-index: 25; bottom: 1rem; left: 50%; transform: translateX(-50%); }
+#note-toast {
+  z-index: 30;
+  bottom: 1rem;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.85rem;
+}
+#note-toast[hidden] {
+  display: none;
+}
 .note-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 0.4rem; }
 .note-popover button {
   font: inherit;
   border: 0;
-  border-radius: 0.4rem;
+  border-radius: var(--radius-sm, 6px);
   background: var(--surface);
+  color: var(--ink);
   padding: 0.3rem 0.5rem;
 }
 .note-popover .note-swatch {
@@ -508,6 +984,27 @@ dialog button {
 }
 .note-swatch:is([aria-pressed="true"], :hover) { outline: 1px solid var(--secondary); }
 #note-editor { width: 19rem; }
+.note-delete-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin-top: 0.5rem;
+  padding: 0.45rem 0.55rem;
+  border-radius: var(--radius-sm, 6px);
+  background: var(--status-error-bg, var(--surface));
+  color: var(--status-error, var(--accent));
+  font-size: 0.8rem;
+}
+.note-delete-bar[hidden] {
+  display: none;
+}
+.note-delete-bar span {
+  flex: 1;
+}
+.note-delete-bar .btn-danger-solid {
+  background: var(--status-error);
+  color: #fff;
+}
 #note-editor blockquote {
   white-space: pre-wrap;
   margin: 0.6rem 0;
@@ -523,30 +1020,84 @@ dialog button {
 #note-editor textarea, #note-search, #note-color {
   min-width: 0;
   border: 1px solid var(--line);
-  border-radius: 0.4rem;
+  border-radius: var(--radius-sm, 6px);
   font: inherit;
   color: var(--ink);
   background: var(--canvas);
   padding: 0.4rem;
 }
 #note-editor textarea { width: 100%; resize: vertical; font-size: 1rem; }
+
 #notes-panel:not([hidden]) {
   display: flex;
   flex-direction: column;
   min-height: 0;
   gap: 0.55rem;
 }
+.note-filters {
+  display: grid;
+  gap: 0.45rem;
+}
+.note-filters[hidden] {
+  display: none;
+}
+.note-empty {
+  display: grid;
+  justify-items: center;
+  gap: 0.55rem;
+  padding: 1.5rem 0.75rem;
+  text-align: center;
+  color: var(--secondary);
+  font-size: 0.85rem;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius-md, 10px);
+}
+.note-empty[hidden] {
+  display: none;
+}
+.note-empty p {
+  margin: 0;
+}
 #notes-panel :is(.note-actions, .note-files, output) { font-size: 0.8rem; }
-#note-list { --depth: 0; min-height: 3rem; }
-#note-list li { border-bottom: 1px solid var(--line); padding: 0.5rem 0; }
+#note-list { --depth: 0; min-height: 1rem; }
+#note-list li.note-card {
+  position: relative;
+  border-bottom: 1px solid var(--line);
+  padding: 0.45rem 0.35rem;
+  border-radius: var(--radius-sm, 6px);
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+#note-list li.note-card:hover {
+  background: var(--surface);
+}
 #note-list li a {
   border-inline-start: 4px solid var(--swatch);
   color: var(--ink);
   white-space: pre-wrap;
+  padding-inline: 0.55rem 0.25rem;
+  padding-block: 0.15rem;
 }
 #note-list small, #note-list strong { display: block; }
-#note-list strong { margin-top: 0.45rem; font-weight: 500; color: var(--accent); }
-#note-list button, .note-files button { font-size: 0.8rem; padding: 0.25rem; }
+#note-list strong { margin-top: 0.35rem; font-weight: 500; color: var(--accent); }
+.note-card-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.25rem;
+  margin-top: 0.25rem;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+#note-list li.note-card:hover .note-card-actions,
+#note-list li.note-card:focus-within .note-card-actions {
+  opacity: 1;
+}
+@media (pointer: coarse) {
+  .note-card-actions {
+    opacity: 1;
+  }
+}
+#note-list button, .note-files button { font-size: 0.78rem; min-height: 26px; padding: 0.15rem 0.45rem; }
 .note-files summary, .notes-import { cursor: pointer; color: var(--accent); }
 .note-files[open] summary { margin-bottom: 0.5rem; }
 .notes-import { position: relative; text-decoration: underline; text-underline-offset: 0.18em; }
@@ -562,11 +1113,10 @@ html[data-workbench]:not([data-initial-layout]) .reader-shell:is([data-layout="c
   padding-left: calc(100vw - 100%);
 }
 html[data-workbench] :is(.rail-drawer, #original-dialog) { overscroll-behavior: contain; }
-#compare-toggle[aria-pressed="true"] { background: var(--surface); box-shadow: inset 0 -2px var(--accent); }
-@media (max-width: 40rem) {
-  #compare-toggle span { display: none; }
-  .reader-controls:has(#compare-toggle) { font-size: 0.8125rem; gap: 0.2rem; }
-  .reader-controls:has(#compare-toggle) :is(button, a) { padding-inline: 0.2rem; }
+#compare-toggle[aria-pressed="true"] {
+  background: var(--surface);
+  color: var(--accent);
+  box-shadow: inset 0 -2px var(--accent);
 }
 
 #compare-splitter, #pdf-compare { display: none; }
@@ -582,10 +1132,10 @@ html[data-workbench] :is(.rail-drawer, #original-dialog) { overscroll-behavior: 
   --reading-column: 2;
 }
 :is(.reader-shell[data-layout="dual"], .reader-shell[data-layout="triple"],
-    html[data-initial-layout] .reader-shell) > main {
+    html[data-initial-layout] .reader-shell) > :is(main, .chapter-pager) {
   grid-column: var(--reading-column);
   justify-self: center;
-  width: clamp(34rem, 100% - 2.5rem, 66ch);
+  width: clamp(34rem, 100% - 2.5rem, var(--reader-measure-eff));
 }
 .reader-shell:is([data-layout="dual"], [data-layout="triple"]) > :is(#compare-splitter, #pdf-compare) {
   display: block;
@@ -595,7 +1145,8 @@ html[data-workbench] :is(.rail-drawer, #original-dialog) { overscroll-behavior: 
   min-width: 0;
   background: var(--surface);
   overflow-anchor: none;
-  grid-area: 1 / -2;
+  grid-row: 1 / -1;
+  grid-column: -2;
 }
 .reader-shell:is([data-layout="dual"], [data-layout="triple"]) > #compare-splitter {
   grid-column: -3;
@@ -625,9 +1176,11 @@ html[data-workbench] :is(.rail-drawer, #original-dialog) { overscroll-behavior: 
     max-width: 100%;
     height: 100dvh;
     max-height: 100dvh;
+    border-radius: 0;
   }
 }
 .pdf-viewer {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -659,7 +1212,7 @@ html[data-workbench] :is(.rail-drawer, #original-dialog) { overscroll-behavior: 
 .pdf-toolbar button {
   font: inherit;
   border: 0;
-  border-radius: 0.35rem;
+  border-radius: var(--radius-sm, 6px);
   padding: 0.45rem;
   background: transparent;
   min-width: 2rem;
@@ -679,9 +1232,9 @@ html[data-workbench] :is(.rail-drawer, #original-dialog) { overscroll-behavior: 
     flex-direction: column;
     align-items: stretch;
     padding: 0.4rem;
-    border-radius: 0.4rem;
+    border-radius: var(--radius-sm, 6px);
     border: 1px solid var(--line);
-    box-shadow: 0 6px 20px #0002;
+    box-shadow: var(--shadow-md, 0 6px 20px #0002);
   }
   [data-action="more"][aria-expanded="false"] + .pdf-options { display: none; }
 }
@@ -701,6 +1254,7 @@ html[data-workbench] :is(.rail-drawer, #original-dialog) { overscroll-behavior: 
   margin-inline: auto;
   background: white;
   box-shadow: 0 1px 5px #0002;
+  cursor: crosshair;
 }
 .pdf-page-stage + .pdf-page-stage { margin-top: 12px; }
 .pdf-page-stage > img, .pdf-overlay {
@@ -726,11 +1280,10 @@ html[data-workbench] :is(.rail-drawer, #original-dialog) { overscroll-behavior: 
 }
 #note-overlay .note-frame {
   border: 2px solid var(--rw-flash);
-  border-radius: 0.35rem;
+  border-radius: var(--radius-sm, 6px);
   background: color-mix(in srgb, var(--rw-flash) 22%, transparent);
 }
-.pdf-viewer { position: relative; }
-.pdf-follow, .pdf-prompt {
+.pdf-follow, .pdf-prompt, .pdf-tip {
   position: absolute;
   z-index: 1;
   top: 3rem;
@@ -738,11 +1291,12 @@ html[data-workbench] :is(.rail-drawer, #original-dialog) { overscroll-behavior: 
   margin: auto;
   width: fit-content;
   max-width: calc(100% - 1rem);
-  border: 1px solid var(--line);
-  border-radius: 0.45rem;
-  background: var(--canvas);
+  border: 1px solid var(--line-strong, var(--line));
+  border-radius: var(--radius-sm, 6px);
+  background: var(--surface-raised, var(--canvas));
+  color: var(--ink);
   padding: 0.35rem 0.65rem;
-  box-shadow: 0 2px 10px #0002;
+  box-shadow: var(--shadow-sm, 0 2px 10px #0002);
 }
 .pdf-follow button {
   background: transparent;
@@ -752,4 +1306,14 @@ html[data-workbench] :is(.rail-drawer, #original-dialog) { overscroll-behavior: 
   text-decoration: underline;
 }
 .pdf-prompt { top: auto; bottom: 1rem; }
-.pdf-page-stage { cursor: crosshair; }
+.pdf-tip {
+  top: auto;
+  bottom: 0.75rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.78rem;
+}
+.pdf-tip[hidden] {
+  display: none;
+}

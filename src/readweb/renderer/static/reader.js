@@ -2,6 +2,9 @@ import { anchors, envelopes, originalBlock, serializeRange, viewportPage } from 
 import { reconnectDelay, terminalEventStreamStatus } from "./reader_connection.mjs";
 import { startAnnotations } from "./reader_annotations.mjs";
 import { startToc } from "./reader_toc.mjs";
+import { startPrefs } from "./reader_prefs.mjs";
+import { startReaderActions } from "./reader_actions.mjs";
+import { initEngineSettings } from "./engine_settings.mjs";
 
 const dialog = document.querySelector("#original-dialog");
 let compare;
@@ -25,6 +28,10 @@ document.addEventListener("click", (event) => {
   dialog.showModal();
 });
 
+document.querySelector("#note-empty-import")?.addEventListener("click", () => {
+  document.querySelector("#import-notes")?.click();
+});
+
 function watchFragments(article) {
   // Native fragment navigation selects the first ID, even inside a translation.
   function correctFragment() {
@@ -44,19 +51,33 @@ function watchFragments(article) {
   return correctFragment;
 }
 
-function startReader(article, updateToc, correctFragment) {
+function readContext() {
+  try {
+    const el = document.querySelector("#reader-context");
+    return el ? JSON.parse(el.textContent) : {};
+  } catch {
+    return {};
+  }
+}
+
+function startReader(article, updateToc, correctFragment, prefs) {
+  const ctx = readContext();
   const doc = article.dataset.doc;
   const slug = article.dataset.chapter;
   const base = "/api/docs/" + doc;
   const client = globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2);
-  const pages = document.querySelector("#pdf-compare").dataset;
-  const labels = JSON.parse(pages.pageLabels);
-  const first = Number(pages.startPage);
+  const pagesData = document.querySelector("#pdf-compare").dataset;
+  const labels = JSON.parse(pagesData.pageLabels);
+  const first = Number(pagesData.startPage);
   const storageKey = "readweb-progress:" + doc;
   const output = document.querySelector("#current-page");
+  const progressBar = document.querySelector("#reader-progress-bar");
   const notice = document.querySelector("#reader-notice");
-  const noticeButton = notice.querySelector("button");
-  const noticeSettings = notice.querySelector("a");
+  const noticeActionBtn = document.querySelector("#reader-notice-action");
+  const noticeSettingsBtn = document.querySelector("#reader-notice-settings");
+  const statusCapsule = document.querySelector("#reader-status-capsule");
+  const toastEl = document.querySelector("#note-toast");
+
   let source;
   let streamEpoch = 0;
   let reconnectAttempts = 0;
@@ -66,22 +87,41 @@ function startReader(article, updateToc, correctFragment) {
   let hiddenTimer;
   let unlockTimer;
   let dwellTimer;
+  let toastTimer;
   let frame = 0;
   let lastScroll = -Infinity;
   let current;
   let latestProgress;
   let sentPage;
   let lastSave = 0;
+  let lastEngineEnabled = true;
 
   const top = (node) => node.getBoundingClientRect().top;
   const clamp = (value) => Math.min(1, Math.max(0, value));
   const stages = () => [...article.children].filter((node) => node.matches("section[data-slot]"));
+  const hasFinalizedContent = () => [...article.children].some((node) => node.matches("[id][data-page]:not(.slice-placeholder)"));
+
+  function toast(text) {
+    if (!toastEl) return;
+    clearTimeout(toastTimer);
+    toastEl.textContent = text;
+    toastEl.hidden = false;
+    toastTimer = setTimeout(() => { toastEl.hidden = true; }, 3500);
+  }
 
   function post(path, data, keepalive = false) {
     return fetch(base + path, {
       method: "POST", keepalive,
       headers: { "Content-Type": "application/json" }, body: JSON.stringify(data),
     });
+  }
+
+  function updateProgressBar() {
+    if (!progressBar) return;
+    const rect = article.getBoundingClientRect();
+    const maxScroll = Math.max(0, rect.height - innerHeight);
+    const ratio = maxScroll <= 0 ? 1 : clamp(-rect.top / maxScroll);
+    progressBar.style.transform = `scaleX(${ratio.toFixed(4)})`;
   }
 
   function capture() {
@@ -117,6 +157,7 @@ function startReader(article, updateToc, correctFragment) {
   function update() {
     frame = 0;
     capture();
+    updateProgressBar();
     updateToc();
     compare.follow();
     save();
@@ -134,11 +175,207 @@ function startReader(article, updateToc, correctFragment) {
   function noticeFor(text, label, action, settings = false) {
     notice.hidden = !text;
     notice.querySelector("span").textContent = text;
-    noticeSettings.hidden = !settings;
-    noticeButton.hidden = !label;
-    noticeButton.textContent = label || "";
-    noticeButton.onclick = action || null;
+    noticeSettingsBtn.hidden = !settings;
+    noticeActionBtn.hidden = !label;
+    noticeActionBtn.textContent = label || "";
+    noticeActionBtn.onclick = action || null;
   }
+
+  let capsuleAction = null;
+  function setCapsule(state, label, action = null) {
+    if (!statusCapsule) return;
+    if (!label) {
+      statusCapsule.hidden = true;
+      capsuleAction = null;
+      return;
+    }
+    statusCapsule.hidden = false;
+    statusCapsule.dataset.state = state;
+    const textEl = statusCapsule.querySelector(".status-label");
+    if (textEl && textEl.textContent !== label) textEl.textContent = label;
+    capsuleAction = action;
+  }
+
+  statusCapsule?.addEventListener("click", () => {
+    if (capsuleAction) capsuleAction();
+    else engineSettings?.open();
+  });
+
+  function mapProvidersFromSettings(config) {
+    if (!config) return [];
+    const list = [];
+    for (const item of config.local_engine_items || []) {
+      list.push({
+        id: item.id,
+        label: item.label,
+        price_label: "本地免费",
+        price_per_1k_pages: 0,
+        summary: "在本机运行，页面不外发",
+        data_use: "在本机运行",
+        state: item.state || "ready",
+        available: true,
+      });
+    }
+    for (const p of config.providers || []) {
+      list.push({
+        id: p.id,
+        label: p.label,
+        price_label: p.price_label || "",
+        price_per_1k_pages: p.price_per_1k_pages ?? null,
+        summary: p.summary || "",
+        data_use: p.data_use || p.privacy_summary || "",
+        state: p.state || "disabled",
+        available: Boolean(p.available),
+      });
+    }
+    return list;
+  }
+
+  const engineSettings = initEngineSettings({
+    dialog: document.querySelector("#settings"),
+    statusCapsule: null,
+    onSaved(config, info) {
+      const providers = mapProvidersFromSettings(config);
+      const activeId = ctx.doc_engine || config?.default_engine || "";
+      if (!ctx.doc_engine && activeId) ctx.doc_engine = activeId;
+      const activeProvider = providers.find((p) => p.id === activeId);
+      readerActions?.updateContext({
+        providers,
+        ...(activeId ? { docEngine: activeId } : {}),
+        ...(activeProvider ? {
+          docEngineLabel: activeProvider.label,
+          docEnginePricePer1k: activeProvider.price_per_1k_pages,
+          docEnginePriceLabel: activeProvider.price_label,
+        } : {}),
+      });
+      if (info?.enabledFirst) {
+        if (!hasFinalizedContent()) {
+          // Empty chapter just got its first service: close and smoothly reload to start unlocking
+          engineSettings?.close();
+          save(true);
+          location.reload();
+        } else {
+          sentPage = undefined;
+          sendCursor(false);
+          reconnect(0);
+        }
+      } else if (!lastEngineEnabled && config?.engine_status?.has_available) {
+        sentPage = undefined;
+        sendCursor(false);
+        reconnect(0);
+      }
+    },
+  });
+
+  noticeSettingsBtn?.addEventListener("click", () => engineSettings?.open());
+
+  const readerActions = startReaderActions({
+    doc,
+    slug,
+    base,
+    meta: ctx,
+    getCurrentPage: () => current?.page ?? first,
+    saveProgress: save,
+    openEngineSettings: () => engineSettings?.open(),
+    openPrefs: (anchorEl) => prefs?.open(anchorEl),
+    correctFragment,
+    toast,
+    onEngineChanged() {
+      sentPage = undefined;
+      sendCursor(false);
+      reconnect(0);
+    },
+  });
+
+  function updatePlaceholders(pagesMap, enabled) {
+    const slots = stages();
+    if (!slots.length) return;
+    const errorStates = new Set(["transient_failed", "fatal_failed", "engine_config_error", "engine_unavailable"]);
+    for (const slot of slots) {
+      const isFull = slot.dataset.slotKind === "full" || slot.dataset.slot?.endsWith(":full");
+      const pageNum = Number(slot.dataset.pages?.split(",")[0] || 0);
+      const pageState = pageNum ? pagesMap[String(pageNum)] ?? pagesMap[pageNum] : undefined;
+      let nextState = "idle";
+      let nextLabel = isFull ? "本页尚未解析" : "跨页段落，等待相邻页识别后合并显示";
+
+      if (!isFull) {
+        nextState = "waiting";
+      } else if (errorStates.has(pageState)) {
+        nextState = "error";
+        nextLabel = "本页识别失败，可先阅读原页";
+      } else if (pageState === "parsing") {
+        nextState = "parsing";
+        nextLabel = "正在识别本页…";
+      } else if (pageState === "queued") {
+        nextState = "queued";
+        nextLabel = "即将识别…";
+      } else if (!enabled || pageState === "engine_disabled") {
+        nextState = "disabled";
+        nextLabel = "原页图 · 开启识别服务后转为正文";
+      }
+
+      if (slot.dataset.placeholderState !== nextState) {
+        slot.dataset.placeholderState = nextState;
+      }
+      if (slot.dataset.stateLabel !== nextLabel) {
+        slot.dataset.stateLabel = nextLabel;
+        slot.setAttribute("aria-label", nextLabel);
+      }
+    }
+  }
+
+  article.addEventListener("click", async (event) => {
+    const phBtn = event.target.closest("[data-placeholder-action]");
+    if (phBtn) {
+      event.preventDefault();
+      if (phBtn.dataset.placeholderAction === "enable") {
+        engineSettings?.open();
+      } else if (phBtn.dataset.placeholderAction === "retry") {
+        const page = Number(phBtn.dataset.page);
+        if (!page) return;
+        phBtn.disabled = true;
+        try {
+          const response = await post("/reparse", { chapter_slug: slug, page, action: "retry" });
+          const result = await response.json().catch(() => ({}));
+          if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "无法重试识别");
+          if (result.reload) {
+            save(true);
+            location.reload();
+          } else {
+            toast(`已安排重试第 ${page} 页`);
+          }
+        } catch (error) {
+          toast(error.message || "无法重试识别");
+        } finally {
+          phBtn.disabled = false;
+        }
+      }
+      return;
+    }
+
+    const reparseBtn = event.target.closest("[data-reparse-page]");
+    if (reparseBtn) {
+      event.preventDefault();
+      const page = Number(reparseBtn.dataset.reparsePage);
+      if (!page) return;
+      reparseBtn.disabled = true;
+      try {
+        const response = await post("/reparse", { chapter_slug: slug, page, action: "retry" });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "无法重新识别");
+        if (result.reload) {
+          save(true);
+          location.reload();
+        } else {
+          toast(`已安排重新识别第 ${page} 页`);
+        }
+      } catch (error) {
+        toast(error.message || "无法重新识别");
+      } finally {
+        reparseBtn.disabled = false;
+      }
+    }
+  });
 
   function closeStream() {
     streamEpoch += 1;
@@ -185,7 +422,16 @@ function startReader(article, updateToc, correctFragment) {
     });
     source.addEventListener("status", (event) => {
       reconnectAttempts = 0;
-      const { pages, language, engine_error: engineError, engine_enabled: enabled, login_required: loginRequired } = JSON.parse(event.data);
+      const {
+        pages = {},
+        language,
+        engine_error: engineError,
+        engine_enabled: enabled,
+        login_required: loginRequired,
+        doc_engine: docEngine,
+        engine_label: engineLabel,
+      } = JSON.parse(event.data);
+      lastEngineEnabled = Boolean(enabled);
       if (loginRequired) {
         paused = true;
         reconnect(0);
@@ -193,14 +439,29 @@ function startReader(article, updateToc, correctFragment) {
         return;
       }
       if (language && !document.documentElement.lang) document.documentElement.lang = language;
+
       const states = Object.values(pages);
+      const parsingCount = states.filter((s) => s === "parsing").length;
+      const queuedCount = states.filter((s) => s === "queued").length;
+      const failedCount = states.filter((s) => s === "transient_failed" || s === "fatal_failed").length;
+      const remainingPages = stages().filter((s) => s.dataset.slot?.endsWith(":full")).length;
+
+      readerActions?.updateContext({
+        remainingPages,
+        failedPages: failedCount,
+        ...(docEngine ? { docEngine } : {}),
+        ...(engineLabel ? { docEngineLabel: engineLabel } : {}),
+      });
+
+      updatePlaceholders(pages, Boolean(enabled));
+
       const transient = states.includes("transient_failed") &&
         !states.includes("engine_settings_changed") && !states.includes("engine_unavailable");
       if (engineError || transient) {
         const kind = engineError ? "engine_config_error" : "transient_failed";
         const failed = Object.keys(pages).filter((page) => pages[page] === kind);
         const retry = async () => {
-          noticeButton.disabled = true;
+          noticeActionBtn.disabled = true;
           try {
             const targets = failed.length ? failed.map(Number) : [current?.page ?? first];
             const responses = await Promise.all(targets.map((page) => post("/reparse", {
@@ -212,31 +473,47 @@ function startReader(article, updateToc, correctFragment) {
               location.reload();
             }
           } catch {
-            if (noticeButton.onclick === retry) {
-              noticeFor("无法重试解析，请检查引擎设置。", "重试", retry, true);
+            if (noticeActionBtn.onclick === retry) {
+              noticeFor("无法重试识别，请检查服务设置。", "重试", retry, true);
             }
           } finally {
-            noticeButton.disabled = false;
+            noticeActionBtn.disabled = false;
           }
         };
         noticeFor(engineError || "网络或服务繁忙，自动重试已结束。", "重试", retry, !!engineError);
+        setCapsule("error", engineError ? "服务需要检查" : "识别失败", () => {
+          if (engineError) engineSettings?.open();
+          else retry();
+        });
       } else if (states.includes("engine_settings_changed")) {
-        noticeFor("引擎设置已更改，请重新提交待处理的解析任务。", "解析选项",
-          () => document.querySelector("#parse-dialog").showModal());
+        noticeFor("识别服务设置已更改，请重新提交待处理的识别任务。", "服务设置",
+          () => engineSettings?.open());
+        setCapsule("warn", "待重新提交", () => engineSettings?.open());
       } else if (states.includes("engine_unavailable")) {
-        noticeFor("解析引擎不可用，请安装对应依赖或检查引擎设置。", "设置", () => location.assign("/#settings"));
+        noticeFor("识别服务不可用，请检查服务设置或安装对应依赖。", "", null, true);
+        setCapsule("error", "服务不可用", () => engineSettings?.open());
       } else if (states.includes("fatal_failed")) {
-        noticeFor("重试失败，已保留上次的解析结果。");
+        noticeFor("重试失败，已保留上次的识别结果。");
+        setCapsule("warn", "部分页失败", () => document.querySelector("#reader-menu-toggle")?.click());
       } else if (!enabled && stages().length) {
-        noticeFor("启用解析引擎后可解锁正文。", "设置", () => location.assign("/#settings"));
+        noticeFor("开启识别服务后可自动转为可复制、可翻译的正文。", "", null, true);
+        setCapsule("warn", "未开启服务", () => engineSettings?.open());
       } else {
         noticeFor("");
+        if (parsingCount > 0 || queuedCount > 0) {
+          const totalActive = parsingCount + queuedCount;
+          setCapsule("busy", parsingCount > 0 ? `识别中 ${totalActive}` : `排队中 ${totalActive}`, () => {
+            document.querySelector("#reader-menu-toggle")?.click();
+          });
+        } else {
+          setCapsule("", "");
+        }
       }
     });
     source.addEventListener("invalidate", () => {
       paused = true;
       reconnect(0);
-      noticeFor("解析结果已更新，点击刷新本章", "刷新", () => location.reload());
+      noticeFor("识别结果已更新，点击刷新本章", "刷新", () => location.reload());
     });
     source.addEventListener("gone", () => {
       paused = true;
@@ -350,54 +627,6 @@ function startReader(article, updateToc, correctFragment) {
   for (const button of document.querySelectorAll("[data-dialog]")) {
     button.addEventListener("click", () => document.getElementById(button.dataset.dialog).showModal());
   }
-  document.querySelector("#jump-form").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const results = document.querySelector("#jump-results");
-    results.replaceChildren();
-    try {
-      const res = await fetch(base + "/resolve-page?" + new URLSearchParams(new FormData(event.target)));
-      if (!res.ok) throw new Error();
-      const candidates = await res.json();
-      if (candidates.length === 1) {
-        document.querySelector("#jump-dialog").close();
-        location.assign(candidates[0].url);
-        requestAnimationFrame(correctFragment);
-      } else if (!candidates.length) {
-        results.textContent = "没有匹配的页码";
-      } else {
-        for (const match of candidates) {
-          const li = document.createElement("li");
-          const a = document.createElement("a");
-          a.href = match.url;
-          a.textContent = match.label + " · PDF " + match.page + " · " + match.chapter_title;
-          a.onclick = () => document.querySelector("#jump-dialog").close();
-          li.append(a);
-          results.append(li);
-        }
-      }
-    } catch {
-      results.textContent = "无法查询页码";
-    }
-  });
-  document.querySelector("#parse-form").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const values = new FormData(event.target);
-    const action = values.get("action");
-    const status = document.querySelector("#parse-result");
-    try {
-      const response = await post("/reparse", {
-        chapter_slug: slug, action, engine: values.get("engine") || null,
-        page: values.get("scope") === "page" ? current?.page : null,
-        limit: Number(values.get("limit")),
-      });
-      const result = await response.json();
-      if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "解析请求失败");
-      if (result.reload) { save(true); location.reload(); }
-      else status.textContent = result.queued ? "已安排 " + result.queued + " 页解析" : "没有需要解析的页面";
-    } catch (error) {
-      status.textContent = error.message;
-    }
-  });
   requestAnimationFrame(() => {
     correctFragment();
     if (restore()) return;
@@ -409,6 +638,7 @@ function startReader(article, updateToc, correctFragment) {
 const reader = document.querySelector(".reader-shell article");
 if (reader) {
   const correctFragment = watchFragments(reader);
+  const prefs = startPrefs();
   if (reader.dataset.doc) {
     const [{ createLayout }, { startCompare }] = await Promise.all([
       import("./reader_layout.mjs"), import("./reader_compare.mjs"),
@@ -417,7 +647,7 @@ if (reader) {
     const toc = startToc(reader, layout);
     compare = startCompare(reader, layout);
     layout.start(toc, compare);
-    startReader(reader, toc.spy, correctFragment);
+    startReader(reader, toc.spy, correctFragment, prefs);
     startAnnotations(reader, compare);
   } else {
     // Static snapshots have no progress, cursor or event stream.

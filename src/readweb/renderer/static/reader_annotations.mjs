@@ -329,6 +329,17 @@ export function createIndex(article) {
 
 const $ = selector => document.querySelector(selector);
 const colors = ["yellow", "green", "blue", "pink"];
+const LAST_COLOR_KEY = "readweb-last-color";
+function readLastColor() {
+  try {
+    const value = localStorage.getItem(LAST_COLOR_KEY);
+    return colors.includes(value) ? value : "yellow";
+  } catch { return "yellow"; }
+}
+function saveLastColor(color) {
+  if (!colors.includes(color)) return;
+  try { localStorage.setItem(LAST_COLOR_KEY, color); } catch {}
+}
 const translated = () => document.documentElement.matches(".translated-ltr,.translated-rtl");
 const idle = callback => window.requestIdleCallback
   ? requestIdleCallback(callback, { timeout: 350 }) : setTimeout(callback, 0);
@@ -573,7 +584,9 @@ function selectionTools(article, index, create, toast, compare) {
     hide();
     try {
       if (unsafe) throw new Error(SLOT_WARNING);
-      const payload = index.capture(range, button.dataset.color || "yellow");
+      const chosen = button.dataset.color || readLastColor();
+      if (button.dataset.color) saveLastColor(chosen);
+      const payload = index.capture(range, chosen);
       if (!payload) return;
       const rect = range.getBoundingClientRect();
       getSelection().removeAllRanges();
@@ -586,8 +599,14 @@ function editor(items, write, toast, sourceFor) {
   const card = $("#note-editor");
   const textarea = card.querySelector("textarea");
   const status = card.querySelector("output");
+  const confirmBar = card.querySelector("#note-delete-bar");
+  const deleteBtn = card.querySelector("#delete-note");
   let draft, timer;
 
+  function setConfirming(show) {
+    if (confirmBar) confirmBar.hidden = !show;
+    if (deleteBtn) deleteBtn.setAttribute("aria-expanded", String(show));
+  }
   function render() {
     card.dataset.color = draft.color;
     for (const button of card.querySelectorAll("[data-color]")) {
@@ -648,29 +667,64 @@ function editor(items, write, toast, sourceFor) {
   card.addEventListener("beforetoggle", event => {
     if (event.newState === "closed") {
       clearTimeout(timer);
+      setConfirming(false);
       save(draft);
     }
   });
+  async function performDelete(d) {
+    if (!d || d.saving || d.deleting) return;
+    d.deleting = true;
+    const snapshot = {
+      chapter_slug: d.base.chapter_slug,
+      color: d.base.color,
+      page_start: d.base.page_start,
+      page_end: d.base.page_end,
+      target: d.base.target,
+      quote: d.base.quote,
+      note: d.base.note || "",
+    };
+    const isPureHighlight = !snapshot.note.trim();
+    try {
+      await write("DELETE", d.base.id);
+      if (d === draft) {
+        draft = undefined;
+        setConfirming(false);
+        card.hidePopover();
+      }
+      if (isPureHighlight) {
+        toast("已删除高亮", {
+          label: "撤销",
+          duration: 5000,
+          onClick: async () => {
+            try {
+              await write("POST", null, snapshot);
+              toast("已恢复高亮");
+            } catch (error) { toast(error.message); }
+          },
+        });
+      }
+    } catch (error) {
+      d.deleting = false;
+      toast(error.message);
+    }
+  }
   card.onclick = async event => {
     const button = event.target.closest("button");
     if (!button || !draft) return;
     if (button.dataset.color) {
       draft.color = button.dataset.color;
+      saveLastColor(draft.color);
       render();
       save(draft);
     }
     if (button.id === "close-note") card.hidePopover();
     if (button.id === "save-note") save(draft, true);
-    if (button.id === "delete-note" && !draft.saving && !draft.deleting && confirm("删除这条高亮和笔记？")) {
-      const d = draft;
-      d.deleting = true;
-      try {
-        await write("DELETE", d.base.id);
-        if (d === draft) {
-          draft = undefined;
-          card.hidePopover();
-        }
-      } catch (error) { d.deleting = false; toast(error.message); }
+    if (button.id === "note-delete-cancel") setConfirming(false);
+    if (button.id === "note-delete-confirm") performDelete(draft);
+    if (button.id === "delete-note" && !draft.saving && !draft.deleting) {
+      const hasNote = !!(draft.note?.trim() || draft.base.note?.trim());
+      if (hasNote && confirmBar) setConfirming(true);
+      else performDelete(draft);
     }
   };
   addEventListener("pagehide", () => save(draft));
@@ -682,6 +736,7 @@ function editor(items, write, toast, sourceFor) {
       if (draft.base.id === id || !confirm("放弃未保存的草稿？")) return showAt(card);
     }
     clearTimeout(timer);
+    setConfirming(false);
     draft = { base: item, color: item.color, note: item.note };
     card.querySelector("blockquote").textContent = item.quote.exact_latex;
     sourceFor(card.querySelector(".note-source"), item);
@@ -696,6 +751,8 @@ function editor(items, write, toast, sourceFor) {
 function notesPanel(article, items, entries, edit, navigate, reload, sourceFor) {
   const { doc, chapter } = article.dataset;
   const panel = $("#notes-panel");
+  const filters = $("#note-filters");
+  const emptyState = $("#note-empty");
   const search = $("#note-search"), color = $("#note-color"), only = $("#only-notes");
   const chapters = JSON.parse(panel.querySelector("[data-chapters]").dataset.chapters);
   const order = new Map(chapters.map((slug, index) => [slug, index]));
@@ -724,13 +781,18 @@ function notesPanel(article, items, entries, edit, navigate, reload, sourceFor) 
   function render() {
     if (panel.hidden) return;
     const query = search.value.trim().toLocaleLowerCase();
-    const rows = [...items.values()].filter(item =>
-      (book || item.chapter_slug === chapter) && (!color.value || item.color === color.value) &&
+    const scoped = [...items.values()].filter(item => book || item.chapter_slug === chapter);
+    const showFilters = scoped.length > 8 || Boolean(query || color.value || only.checked);
+    if (filters) filters.hidden = !showFilters;
+    if (emptyState) emptyState.hidden = scoped.length > 0;
+    const rows = scoped.filter(item =>
+      (!color.value || item.color === color.value) &&
       (!only.checked || item.note.trim()) &&
       (item.quote.exact_latex + "\n" + item.note).toLocaleLowerCase().includes(query));
     const fragment = document.createDocumentFragment();
     for (const item of sorted(rows)) {
       const li = document.createElement("li");
+      li.className = "note-card";
       const link = document.createElement("a");
       const state = entries.get(item.id)?.state;
       li.dataset.id = item.id;
@@ -756,19 +818,32 @@ function notesPanel(article, items, entries, edit, navigate, reload, sourceFor) 
         };
       }
       li.append(link);
+      const actions = document.createElement("div");
+      actions.className = "note-card-actions";
       const button = document.createElement("button");
+      button.type = "button";
+      button.className = "btn-ghost btn-sm";
       button.textContent = "编辑";
       button.onclick = () => { $(".rail-drawer[open]")?.close(); edit(item.id); };
-      li.append(button);
+      actions.append(button);
       const check = document.createElement("button");
+      check.type = "button";
+      check.className = "btn-ghost btn-sm";
       sourceFor(check, item);
       check.textContent = "原页";
-      check.onclick = () => $(".rail-drawer[open]")?.close();
-      li.append(check);
+      check.onclick = () => { $(".rail-drawer[open]")?.close(); };
+      actions.append(check);
+      li.append(actions);
+      li.addEventListener("click", (event) => {
+        if (event.target.closest("a, button")) return;
+        link.click();
+      });
       fragment.append(li);
     }
-    $("#note-count").textContent = rows.length ? rows.length + " 条高亮/笔记" :
-      items.size ? "没有匹配的高亮或笔记" : "选中正文即可高亮或写笔记";
+    const countEl = $("#note-count");
+    countEl.hidden = scoped.length === 0;
+    countEl.textContent = rows.length ? rows.length + " 条高亮/笔记" :
+      scoped.length ? "没有匹配的高亮或笔记" : "";
     $("#note-list").replaceChildren(fragment);
   }
   const scopes = panel.querySelectorAll("[data-scope]");
@@ -817,12 +892,27 @@ export function startAnnotations(article, compare) {
   const paint = painter(article, edit, toast);
   const render = notesPanel(article, items, entries, edit, navigate, reload, sourceFor);
 
-  function toast(text) {
+  function toast(text, action) {
     clearTimeout(toastTimer);
     const node = $("#note-toast");
-    node.textContent = text;
+    if (action?.label && action?.onClick) {
+      const span = document.createElement("span");
+      span.textContent = text;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn-ghost btn-sm";
+      btn.textContent = action.label;
+      btn.onclick = () => {
+        clearTimeout(toastTimer);
+        node.hidden = true;
+        action.onClick();
+      };
+      node.replaceChildren(span, btn);
+    } else {
+      node.textContent = text;
+    }
     node.hidden = false;
-    toastTimer = setTimeout(() => { node.hidden = true; }, 3500);
+    toastTimer = setTimeout(() => { node.hidden = true; }, action?.duration ?? 3500);
   }
   function update() {
     paint.update(items, entries);

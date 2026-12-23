@@ -55,7 +55,7 @@ export function startToc(article, controller) {
   const rail = shell.querySelector(".reader-rail");
   const drawer = shell.querySelector(".rail-drawer");
   const toggle = bar.querySelector("#rail-toggle");
-  const shortcut = rail.querySelector("#rail-shortcut");
+  const shortcut = document.querySelector("#rail-shortcut");
   const tabs = [...rail.querySelectorAll('[role="tab"]')];
   const panel = rail.querySelector("#toc-panel");
   const scopes = panel.querySelectorAll(".rail-scope button");
@@ -195,10 +195,12 @@ export function startToc(article, controller) {
     if (event.target === drawer || event.target.closest("a[href]")) drawer.close();
   });
 
-  shortcut.checked = preference("readweb-rail-shortcut", true);
-  shortcut.addEventListener("change", () => remember("readweb-rail-shortcut", shortcut.checked));
+  if (shortcut) {
+    shortcut.checked = preference("readweb-rail-shortcut", true);
+    shortcut.addEventListener("change", () => remember("readweb-rail-shortcut", shortcut.checked));
+  }
   document.addEventListener("keydown", event => {
-    if (!shortcut.checked || event.code !== "KeyT" || event.defaultPrevented ||
+    if ((shortcut && !shortcut.checked) || event.code !== "KeyT" || event.defaultPrevented ||
         event.repeat || event.isComposing || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey ||
         !(event.target instanceof Element) || event.target.isContentEditable ||
         event.target.closest("input,textarea,select,[role=textbox]") ||

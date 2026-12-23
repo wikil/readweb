@@ -146,6 +146,8 @@ def exercise(browser):
 
     go(prefix + first.slug)
     expect(loc("main :is(.reader-rail, nav, .reader-bar)")).to_have_count(0)
+    expect(loc("nav.chapter-pager")).to_have_count(1)
+    expect(loc("nav.chapter-pager .chapter-pager-next a")).to_have_attribute("href", prefix + second.slug)
     assert (
         page.evaluate(
             "document.querySelector('#book-toc-template').content.querySelectorAll('a').length"
@@ -178,13 +180,21 @@ def exercise(browser):
         expect(loc(".reader-rail")).to_be_visible()
         assert page.evaluate("localStorage['readweb-rail-open']") == "true"
     loc("#notes-tab").click()
-    expect(loc("#notes-panel #note-search")).to_be_visible()
+    expect(loc("#notes-panel #note-empty")).to_be_visible()
+    expect(loc("#notes-panel #note-search")).to_be_hidden()
     loc("#toc-tab").click()
+    page.keyboard.press("?")
+    expect(loc("#shortcuts-dialog")).to_be_visible()
     loc("#rail-shortcut").uncheck()
+    page.keyboard.press("Escape")
     loc("#rail-toggle").focus()
     page.keyboard.press("t")
     expect(loc(".reader-rail")).to_be_visible()
+    loc("#reader-menu-toggle").click()
+    loc("#reader-menu-items").get_by_role("menuitem", name="键盘快捷键").click()
+    expect(loc("#shortcuts-dialog")).to_be_visible()
     loc("#rail-shortcut").check()
+    page.keyboard.press("Escape")
 
     page.evaluate("deliver", batches(meta, first, start, end))
     expect(loc("#chapter-toc a").last).to_have_attribute("href", "#p0003-b01")

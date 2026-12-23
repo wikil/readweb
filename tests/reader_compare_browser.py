@@ -420,7 +420,7 @@ def exercise(browser, name, origin, client, html, batches):
     loc("#note-editor .note-source").click()
     marked(2, right)
     loc("#close-note").click()
-    loc(".notice button").click()
+    loc(".notice [data-source]").click()
     p.wait_for_function("Math.abs(rect(stage(7)).top-rect(vp()).top)<2")
     loc(".equation button").click()
     marked(7, ".equation")

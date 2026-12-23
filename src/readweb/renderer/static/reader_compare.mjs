@@ -282,6 +282,14 @@ export function startCompare(article, controller) {
   const banner = viewer.querySelector(".pdf-follow");
   const resume = banner.querySelector("button");
   const prompt = viewer.querySelector(".pdf-prompt");
+  const tip = viewer.querySelector(".pdf-tip");
+  const TIP_KEY = "readweb-compare-tip-dismissed";
+  function syncTip() {
+    if (!tip) return;
+    let dismissed = false;
+    try { dismissed = localStorage.getItem(TIP_KEY) === "true"; } catch {}
+    tip.hidden = dismissed || viewer.parentElement !== panel || !active;
+  }
   let index = spatialIndex(article);
   let reading, stickyBlock, manualPage, lastBrowse, promptTimer, motion;
   let highlighted, initialFollow, invalidated, webY = scrollY;
@@ -291,13 +299,18 @@ export function startCompare(article, controller) {
     viewer.classList.toggle("pdf-inverted", invert);
     button("invert").textContent = invert ? "原色" : "夜间反相";
   }
-  const schemeKey = () => "readweb-pdf-invert-" + (dark.matches ? "dark" : "light");
+  const schemeName = () => {
+    const pref = document.documentElement.dataset.theme;
+    return pref === "dark" || pref === "light" ? pref : (dark.matches ? "dark" : "light");
+  };
+  const schemeKey = () => "readweb-pdf-invert-" + schemeName();
   function appearance() {
-    let invert = dark.matches;
+    let invert = schemeName() === "dark";
     try { invert = JSON.parse(localStorage.getItem(schemeKey())) ?? invert; } catch {}
     setAppearance(invert);
   }
   dark.addEventListener("change", appearance);
+  document.addEventListener("readweb:theme", appearance);
   appearance();
 
   function snapshot(x = lastWidth / 2, y = lastHeight / 2) {
@@ -397,6 +410,7 @@ export function startCompare(article, controller) {
     highlighted = reading = stickyBlock = null;
     showBanner();
     prompt.hidden = true;
+    if (tip) tip.hidden = true;
     active = false;
     if (viewer.parentElement === dialog) {
       closeDialog();
@@ -416,6 +430,7 @@ export function startCompare(article, controller) {
     button("pin").hidden = host !== dialog || layout !== "closed" || !controller.canSplit;
     active = true;
     flow.start();
+    syncTip();
     if (state) measure(state);
     else {
       const page = viewportPage(article)?.page ?? first;
@@ -668,9 +683,15 @@ export function startCompare(article, controller) {
     if (action === "minus" || action === "plus") changeZoom(action === "plus" ? 0.1 : -0.1, "manual");
   });
 
+  if (tip) {
+    tip.querySelector("button")?.addEventListener("click", () => {
+      try { localStorage.setItem(TIP_KEY, "true"); } catch {}
+      tip.hidden = true;
+    });
+  }
   const shortcut = document.querySelector("#rail-shortcut");
   document.addEventListener("keydown", event => {
-    if (event.code !== "KeyP" || !shortcut.checked || event.defaultPrevented ||
+    if (event.code !== "KeyP" || (shortcut && !shortcut.checked) || event.defaultPrevented ||
         event.repeat || event.isComposing || event.metaKey || event.altKey || event.ctrlKey ||
         !(event.target instanceof Element) || event.target.isContentEditable ||
         event.target.closest("input,textarea,select,[role=textbox]") || document.querySelector("dialog[open]")) return;

@@ -1,5 +1,26 @@
 {% extends "base.html" %}{% block language %}{{ language }}{% endblock %}{% block title %}{{ chapter.title }} · {{ meta.title }}{% endblock %}
-{% block head %}<meta name="dc.identifier" content="urn:x-readweb:sha256:{{meta.sha256}}/{{chapter.slug}}"><meta name="dc.relation.ispartof" content="urn:x-readweb:sha256:{{meta.sha256}}">{% if workbench %}
+{% block header %}{% endblock %}
+{% block head %}<meta name="dc.identifier" content="urn:x-readweb:sha256:{{meta.sha256}}/{{chapter.slug}}"><meta name="dc.relation.ispartof" content="urn:x-readweb:sha256:{{meta.sha256}}">
+<script>
+// Apply theme & typography prefs + reserve columns before first paint.
+try {
+  const root = document.documentElement;
+  const theme = localStorage["readweb-theme"];
+  if (theme === "light" || theme === "dark") {
+    root.dataset.theme = theme;
+    root.style.colorScheme = theme;
+  }
+  const fontSize = localStorage["readweb-font-size"];
+  if (["16px", "18px", "20px", "22px"].includes(fontSize)) {
+    root.style.setProperty("--reader-font-size", fontSize);
+  }
+  const measure = localStorage["readweb-measure"];
+  if (["58ch", "66ch", "74ch"].includes(measure)) {
+    root.style.setProperty("--reader-measure", measure);
+  }
+} catch {}
+</script>
+{% if workbench %}
 <script>
 // Reserve the columns before the shell is parsed. reader_layout takes over on startup.
 try {
@@ -18,18 +39,33 @@ try {
 </script>
 {% endif %}<script type="module" src="/static/reader.js"></script>{% endblock %}
 {% block body %}
+{% set _chapters = meta.chapters %}
+{% set _idx = (_chapters|map(attribute="slug")|list).index(chapter.slug) %}
+{% set _engine_status = engine_status if engine_status is defined else None %}
 <div class="reader-bar notranslate" translate="no" lang="zh-CN">
 <div class="reader-controls">
-  <button type="button" id="rail-toggle" aria-controls="reader-rail" aria-expanded="false" aria-label="目录与笔记" title="目录与笔记">☰ 目录</button>
-  {% if workbench %}
-  <output id="current-page"></output>
-  <button type="button" id="compare-toggle" aria-controls="pdf-compare" aria-pressed="false" title="原页对照">原页<span>对照</span></button>
-  <button type="button" data-dialog="jump-dialog">跳页</button>
-  <button type="button" data-dialog="parse-dialog">解析选项</button>
-  <a href="/#settings">引擎设置</a>
-  {% endif %}
+  <button type="button" id="rail-toggle" class="btn-ghost btn-sm reader-icon-btn" aria-controls="reader-rail" aria-expanded="false" aria-label="目录与笔记" title="目录与笔记 (T)"><span aria-hidden="true">☰</span></button>
+  <nav class="reader-crumbs" aria-label="当前位置">
+    <a class="reader-crumb-home" href="/">← 书架</a>
+    <span class="reader-crumb-sep" aria-hidden="true">/</span>
+    <a class="reader-crumb-book" href="/read/{{ meta.doc_id }}" title="{{ meta.title }}">{{ meta.title }}</a>
+    <span class="reader-crumb-sep" aria-hidden="true">›</span>
+    <span class="reader-crumb-chapter" title="{{ chapter.title }}">{{ chapter.title }}</span>
+  </nav>
+  <div class="reader-actions-right">
+    {% if workbench %}
+    <button type="button" id="current-page" class="btn-ghost btn-sm reader-page-trigger" aria-label="当前页码，点击跳页" title="跳页 (G)">第 {{ chapter.start_page }} 页</button>
+    <button type="button" id="reader-status-capsule" class="status-capsule reader-status-capsule" data-state="{{ _engine_status.state if _engine_status else 'disabled' }}" hidden><span class="status-dot" aria-hidden="true"></span><span class="status-label"></span></button>
+    <button type="button" id="compare-toggle" class="btn-ghost btn-sm" aria-controls="pdf-compare" aria-pressed="false" title="原页 (P)">原页</button>
+    <button type="button" id="prefs-toggle" class="btn-ghost btn-sm reader-prefs-btn" aria-controls="prefs-popover" aria-expanded="false" title="外观设置">Aa</button>
+    <button type="button" id="reader-menu-toggle" class="btn-ghost btn-sm reader-icon-btn" aria-controls="reader-menu-popover" aria-expanded="false" aria-label="更多操作" title="更多操作"><span aria-hidden="true">⋯</span></button>
+    {% else %}
+    <button type="button" id="prefs-toggle" class="btn-ghost btn-sm reader-prefs-btn" aria-controls="prefs-popover" aria-expanded="false" title="外观设置">Aa</button>
+    {% endif %}
+  </div>
 </div>
-<div id="reader-notice" lang="zh-CN" class="reader-notice notranslate" translate="no" role="status" hidden><span></span> <a href="/#settings" hidden>设置</a><button type="button" hidden></button></div>
+<div class="reader-progress-track" aria-hidden="true"><div id="reader-progress-bar" class="reader-progress-bar"></div></div>
+<div id="reader-notice" lang="zh-CN" class="reader-notice notranslate" translate="no" role="status" hidden><span></span> <button type="button" class="btn-secondary btn-sm" id="reader-notice-settings" hidden>打开服务设置</button><button type="button" class="btn-primary btn-sm" id="reader-notice-action" hidden></button></div>
 </div>
 <div class="reader-shell">
 <aside id="reader-rail" class="reader-rail notranslate" lang="zh-CN" translate="no" aria-label="阅读侧栏" hidden>
@@ -40,7 +76,7 @@ try {
   </div>
   <div id="toc-panel" role="tabpanel" aria-labelledby="toc-tab">
     <nav translate="no" aria-labelledby="toc-tab">
-      {% if meta.chapters|length > 1 %}
+      {% if _chapters|length > 1 %}
       <div class="rail-scope" role="group" aria-label="目录范围">
         <button type="button" aria-controls="chapter-toc" aria-pressed="true">本章大纲</button>
         <button type="button" aria-controls="book-toc" aria-pressed="false">全书目录</button>
@@ -53,26 +89,32 @@ try {
       <ul id="chapter-toc" data-source-kind="{{ 'bookmarks' if use_bookmarks else 'headings' }}">
         {% for title, anchor, level, idx in navigation %}<li style="--depth: {{ level - min_level }}"><a href="#{{ anchor }}"{% if idx is not none %} data-toc="{{ idx }}"{% endif %}>{{ title }}</a></li>{% endfor %}
       </ul>
-      {% if meta.chapters|length > 1 %}<ul id="book-toc" hidden></ul>{% endif %}
+      {% if _chapters|length > 1 %}<ul id="book-toc" hidden></ul>{% endif %}
       <p class="rail-hint" id="toc-empty"{% if navigation %} hidden{% endif %}>随阅读解析自动生成大纲</p>
     </nav>
   </div>
   <div role="tabpanel" id="notes-panel" aria-labelledby="notes-tab" hidden>
     {% if workbench %}
-    <div class="note-scope" role="group" aria-label="笔记范围" data-chapters='{{ meta.chapters|map(attribute="slug")|list|tojson }}'>
+    <div class="note-scope" role="group" aria-label="笔记范围" data-chapters='{{ _chapters|map(attribute="slug")|list|tojson }}'>
       <button type="button" aria-pressed="true" data-scope="chapter">本章</button>
       <button type="button" aria-pressed="false" data-scope="book">全书</button>
     </div>
-    <input id="note-search" type="search" placeholder="搜索引文和笔记" aria-label="搜索引文和笔记">
-    <div class="note-actions">
-      <select id="note-color" aria-label="筛选颜色">
-        <option value="">全部颜色</option>
-        <option value="yellow">黄色</option><option value="green">绿色</option>
-        <option value="blue">蓝色</option><option value="pink">粉色</option>
-      </select>
-      <label><input id="only-notes" type="checkbox">仅看含笔记</label>
+    <div id="note-filters" class="note-filters" hidden>
+      <input id="note-search" type="search" placeholder="搜索引文和笔记" aria-label="搜索引文和笔记">
+      <div class="note-actions">
+        <select id="note-color" aria-label="筛选颜色">
+          <option value="">全部颜色</option>
+          <option value="yellow">黄色</option><option value="green">绿色</option>
+          <option value="blue">蓝色</option><option value="pink">粉色</option>
+        </select>
+        <label><input id="only-notes" type="checkbox">仅看含笔记</label>
+      </div>
     </div>
-    <output id="note-count"></output>
+    <div id="note-empty" class="note-empty">
+      <p>选中正文即可高亮或写笔记</p>
+      <button type="button" class="btn-secondary btn-sm" id="note-empty-import">导入 JSON</button>
+    </div>
+    <output id="note-count" hidden></output>
     <ul id="note-list"></ul>
     <details class="note-files">
       <summary>导入与导出</summary>
@@ -89,7 +131,6 @@ try {
     <p class="rail-hint">请在阅读工作台中查看笔记。</p>
     {% endif %}
   </div>
-  <label class="rail-shortcut"><input type="checkbox" id="rail-shortcut"> 使用 T 键开关侧栏{% if workbench %}，P 键开关原页对照，Shift + P 定位原页{% endif %}</label>
 </aside>
 <dialog class="rail-drawer notranslate" translate="no" lang="zh-CN" aria-label="目录与笔记"></dialog>
 <main>{% if workbench %}<div class="chapter-heading">
@@ -102,17 +143,46 @@ try {
   <small lang="zh-CN" translate="no" class="notranslate">若未自动翻译，请在正文出现后从浏览器或扩展工具栏启动翻译。</small>
   {% endif %}
 </div>{% endif %}
-<article data-chapter="{{ chapter.slug }}"{% if workbench %} data-doc="{{ meta.doc_id }}" data-render-gen="{{ state.render_gen }}" data-progress='{{ progress_json|tojson }}'{% endif %}>{% for item in items %}{{ item }}{% endfor %}</article></main>{% if workbench %}
+<article data-chapter="{{ chapter.slug }}"{% if workbench %} data-doc="{{ meta.doc_id }}" data-render-gen="{{ state.render_gen }}" data-progress='{{ progress_json|tojson }}'{% endif %}>{% for item in items %}{{ item }}{% endfor %}</article></main>
+{% if workbench and _chapters|length > 1 %}
+{% set _prev = prev_chapter if (prev_chapter is defined and prev_chapter is not none) else ({'slug': _chapters[_idx-1].slug, 'title': _chapters[_idx-1].title, 'range_label': (_chapters[_idx-1].start_page ~ '–' ~ _chapters[_idx-1].end_page), 'url': '/read/' ~ meta.doc_id ~ '/' ~ _chapters[_idx-1].slug} if _idx > 0 else None) %}
+{% set _next = next_chapter if (next_chapter is defined and next_chapter is not none) else ({'slug': _chapters[_idx+1].slug, 'title': _chapters[_idx+1].title, 'range_label': (_chapters[_idx+1].start_page ~ '–' ~ _chapters[_idx+1].end_page), 'url': '/read/' ~ meta.doc_id ~ '/' ~ _chapters[_idx+1].slug} if _idx + 1 < _chapters|length else None) %}
+<nav class="chapter-pager notranslate" translate="no" lang="zh-CN" aria-label="章节切换">
+  <div class="chapter-pager-slot chapter-pager-prev">
+    {% if _prev %}
+    <a class="chapter-pager-card" href="{{ _prev.url }}">
+      <span class="chapter-pager-dir">← 上一章</span>
+      <strong class="chapter-pager-title">{{ _prev.title }}</strong>
+      {% if _prev.range_label %}<small class="chapter-pager-meta">第 {{ _prev.range_label }} 页</small>{% endif %}
+    </a>
+    {% endif %}
+  </div>
+  <div class="chapter-pager-slot chapter-pager-next">
+    {% if _next %}
+    <a class="chapter-pager-card" href="{{ _next.url }}">
+      <span class="chapter-pager-dir">下一章 →</span>
+      <strong class="chapter-pager-title">{{ _next.title }}</strong>
+      {% if _next.range_label %}<small class="chapter-pager-meta">第 {{ _next.range_label }} 页</small>{% endif %}
+    </a>
+    {% else %}
+    <div class="chapter-pager-end">
+      <a class="btn-secondary" href="/read/{{ meta.doc_id }}">返回目录</a>
+      <a class="btn-primary" href="/">返回书架</a>
+    </div>
+    {% endif %}
+  </div>
+</nav>
+{% endif %}
+{% if workbench %}
 {% set pages = meta.pages[chapter.start_page-1:chapter.end_page] %}
-{% set idx = (meta.chapters|map(attribute="slug")|list).index(chapter.slug) %}
 <div id="compare-splitter" role="separator" aria-label="调整原页宽度" aria-controls="pdf-compare" aria-orientation="vertical" tabindex="0"></div>
-<aside id="pdf-compare" class="notranslate" translate="no" lang="zh-CN" aria-label="原页对照"
+<aside id="pdf-compare" class="notranslate" translate="no" lang="zh-CN" aria-label="原页"
   data-pages-root="/assets/{{ meta.doc_id }}/pages"
   data-start-page="{{ chapter.start_page }}" data-end-page="{{ chapter.end_page }}"
   data-page-sizes='[{% for p in pages %}{{ [p.width_pt, p.height_pt]|tojson }}{% if not loop.last %},{% endif %}{% endfor %}]'
   data-page-labels='{{ pages|map(attribute="label")|list|tojson }}'
-  data-shared-start="{{ (idx > 0 and meta.chapters[idx-1].end_page == chapter.start_page)|tojson }}"
-  data-shared-end="{{ (idx+1 < meta.chapters|length and meta.chapters[idx+1].start_page == chapter.end_page)|tojson }}">
+  data-shared-start="{{ (_idx > 0 and _chapters[_idx-1].end_page == chapter.start_page)|tojson }}"
+  data-shared-end="{{ (_idx+1 < _chapters|length and _chapters[_idx+1].start_page == chapter.end_page)|tojson }}">
   <div class="pdf-viewer notranslate" translate="no">
     <div class="pdf-toolbar">
       <output class="pdf-page-number" aria-live="off"></output>
@@ -123,18 +193,46 @@ try {
         <button type="button" data-action="width">适应宽度</button>
         <button type="button" data-action="page">适应整页</button>
         <button type="button" data-action="invert"></button>
-        <button type="button" data-action="pin" hidden>固定到右侧对照</button>
+        <button type="button" data-action="pin" hidden>固定到右侧原页</button>
       </div>
-      <button type="button" data-action="close" aria-label="关闭原页对照">关闭</button>
+      <button type="button" data-action="close" aria-label="关闭原页">关闭</button>
     </div>
     <div class="pdf-follow" role="status" hidden><span></span><button type="button"></button></div>
     <div class="pdf-prompt" role="status" hidden></div>
+    <div class="pdf-tip" role="note" hidden><span>点击原页任意位置，可反查对应正文</span><button type="button" class="btn-ghost btn-sm" data-action="dismiss-tip">知道了</button></div>
     <div class="pdf-viewport" tabindex="0" role="region" aria-label="本章原页"></div>
   </div>
 </aside>
 {% endif %}
 </div>
-<dialog id="original-dialog" lang="zh-CN" translate="no" aria-label="原页对照"><form method="dialog"><button>关闭</button></form><div class="original"><img alt="原页"><span hidden></span></div></dialog>
+<div popover="auto" id="prefs-popover" class="prefs-popover notranslate" role="dialog" aria-label="外观设置" lang="zh-CN" translate="no">
+  <div class="prefs-group">
+    <span class="prefs-label">主题</span>
+    <div class="prefs-segmented" role="group" aria-label="主题">
+      <button type="button" data-pref-theme="system" aria-pressed="true">跟随系统</button>
+      <button type="button" data-pref-theme="light" aria-pressed="false">暖纸</button>
+      <button type="button" data-pref-theme="dark" aria-pressed="false">柔墨</button>
+    </div>
+  </div>
+  <div class="prefs-group">
+    <span class="prefs-label">字号</span>
+    <div class="prefs-segmented" role="group" aria-label="字号">
+      <button type="button" data-pref-size="16px" aria-pressed="false">小</button>
+      <button type="button" data-pref-size="18px" aria-pressed="true">标准</button>
+      <button type="button" data-pref-size="20px" aria-pressed="false">大</button>
+      <button type="button" data-pref-size="22px" aria-pressed="false">特大</button>
+    </div>
+  </div>
+  <div class="prefs-group">
+    <span class="prefs-label">行宽</span>
+    <div class="prefs-segmented" role="group" aria-label="行宽">
+      <button type="button" data-pref-measure="58ch" aria-pressed="false">紧凑</button>
+      <button type="button" data-pref-measure="66ch" aria-pressed="true">标准</button>
+      <button type="button" data-pref-measure="74ch" aria-pressed="false">宽松</button>
+    </div>
+  </div>
+</div>
+<dialog id="original-dialog" class="original-dialog" lang="zh-CN" translate="no" aria-label="原页"><form method="dialog"><button class="btn-secondary btn-sm">关闭</button></form><div class="original"><img alt="原页"><span hidden></span></div></dialog>
 {% if workbench %}
 {% macro colors() -%}
 {% for code, label in [('yellow','黄'),('green','绿'),('blue','蓝'),('pink','粉')] %}
@@ -147,27 +245,93 @@ try {
   <div class="note-actions">{{ colors() }}<button type="button" class="note-source">原页</button><button type="button" id="add-note">写笔记</button></div>
 </div>
 <div popover="auto" id="note-editor" class="note-popover notranslate" role="dialog" aria-label="编辑笔记" lang="zh-CN" translate="no">
-  <div class="note-actions">{{ colors() }}<button type="button" class="note-source">原页</button><button type="button" id="delete-note">删除</button><button type="button" id="close-note" aria-label="关闭编辑">×</button></div>
+  <div class="note-actions">{{ colors() }}<button type="button" class="note-source">原页</button><button type="button" id="delete-note" aria-expanded="false">删除</button><button type="button" id="close-note" aria-label="关闭编辑">×</button></div>
+  <div id="note-delete-bar" class="note-delete-bar" role="alertdialog" aria-label="确认删除" hidden>
+    <span>确定删除这条笔记？</span>
+    <button type="button" id="note-delete-cancel" class="btn-ghost btn-sm">取消</button>
+    <button type="button" id="note-delete-confirm" class="btn-danger-solid btn-sm">确认删除</button>
+  </div>
   <blockquote></blockquote>
   <textarea rows="4" maxlength="20000" aria-label="笔记内容" placeholder="写下想法…"></textarea>
   <div class="note-actions"><output role="status"></output><button type="button" id="save-note">保存</button></div>
 </div>
-<dialog id="jump-dialog" class="form-dialog" lang="zh-CN" translate="no" aria-label="跳页">
-  <form id="jump-form"><label>页码 <input name="q" required autofocus maxlength="100"></label>
-  <label>类型 <select name="kind"><option value="printed">印刷页码</option><option value="physical">PDF 物理页</option></select></label>
-  <button>查找</button></form><ul id="jump-results"></ul>
-  <form method="dialog"><button>关闭</button></form>
+<div popover="auto" id="reader-menu-popover" class="ui-menu-popover reader-menu-popover notranslate" role="menu" aria-label="阅读与识别菜单" lang="zh-CN" translate="no">
+  <div id="reader-menu-items" class="reader-menu-items"></div>
+</div>
+<dialog id="jump-dialog" class="ui-dialog ui-dialog-sm notranslate" lang="zh-CN" translate="no" aria-labelledby="jump-dialog-title">
+  <div class="ui-dialog-header">
+    <div>
+      <h2 id="jump-dialog-title" class="ui-dialog-title">跳页</h2>
+      <p class="ui-dialog-subtitle">输入书中页码或 PDF 页码，自动匹配。</p>
+    </div>
+    <button type="button" class="btn-ghost btn-icon ui-dialog-close" onclick="this.closest('dialog').close()" aria-label="关闭">×</button>
+  </div>
+  <div class="ui-dialog-body">
+    <form id="jump-form" class="jump-form">
+      <input class="ui-input" name="q" required autofocus maxlength="100" placeholder="例如 42、iv 或 128" aria-label="页码">
+      <button type="submit" class="btn-primary">跳转</button>
+    </form>
+    <ul id="jump-results" class="jump-results"></ul>
+  </div>
 </dialog>
-<dialog id="parse-dialog" class="form-dialog" lang="zh-CN" translate="no" aria-label="解析选项">
-  <form id="parse-form">
-    <label>范围 <select name="scope"><option value="page">当前页</option><option value="chapter">本章</option></select></label>
-    <label>操作 <select name="action"><option value="retry">重试解析</option><option value="remaining">解析未完成的页面</option><option value="switch">切换引擎</option></select></label>
-    <label>引擎 <select name="engine"><option value="">当前引擎</option>{% for name,label in engines %}<option value="{{ name }}">{{ label }}</option>{% endfor %}</select></label>
-    <label>最多页数 <input type="number" name="limit" value="8" min="1" max="5000"></label>
-    <p>重新生成已解析的页面会刷新本章，浏览器翻译将重新运行。</p>
-    <button>确认</button><output id="parse-result" role="status"></output>
-  </form>
-  <form method="dialog"><button>取消</button></form>
+<dialog id="task-confirm-dialog" class="ui-dialog ui-dialog-sm notranslate" lang="zh-CN" translate="no" aria-labelledby="task-confirm-title">
+  <div class="ui-dialog-header">
+    <div>
+      <h2 id="task-confirm-title" class="ui-dialog-title">确认操作</h2>
+    </div>
+    <button type="button" class="btn-ghost btn-icon ui-dialog-close" onclick="this.closest('dialog').close()" aria-label="关闭">×</button>
+  </div>
+  <div class="ui-dialog-body">
+    <p id="task-confirm-body" class="task-confirm-body"></p>
+    <label id="task-confirm-engine-wrap" class="ui-field" hidden>
+      <span class="ui-field-label">选择识别服务</span>
+      <select id="task-confirm-engine" class="ui-select"></select>
+    </label>
+    <p id="task-confirm-meta" class="task-confirm-meta" hidden></p>
+    <p id="task-confirm-warning" class="task-confirm-warning" role="alert" hidden></p>
+    <output id="task-confirm-status" class="ui-field-error" role="status"></output>
+  </div>
+  <div class="ui-dialog-footer">
+    <button type="button" class="btn-secondary" onclick="this.closest('dialog').close()">取消</button>
+    <button type="button" class="btn-primary" id="task-confirm-submit">确认</button>
+  </div>
 </dialog>
+<dialog id="shortcuts-dialog" class="ui-dialog ui-dialog-sm notranslate" lang="zh-CN" translate="no" aria-labelledby="shortcuts-dialog-title">
+  <div class="ui-dialog-header">
+    <div>
+      <h2 id="shortcuts-dialog-title" class="ui-dialog-title">键盘快捷键</h2>
+    </div>
+    <button type="button" class="btn-ghost btn-icon ui-dialog-close" onclick="this.closest('dialog').close()" aria-label="关闭">×</button>
+  </div>
+  <div class="ui-dialog-body">
+    <dl class="shortcuts-list">
+      <div><dt><kbd>T</kbd></dt><dd>开关目录与笔记侧栏</dd></div>
+      <div><dt><kbd>P</kbd></dt><dd>开关右侧原页分栏</dd></div>
+      <div><dt><kbd>Shift</kbd> + <kbd>P</kbd></dt><dd>定位当前段原页</dd></div>
+      <div><dt><kbd>Alt</kbd> + 点击正文</dt><dd>定位点击处原页</dd></div>
+      <div><dt><kbd>G</kbd></dt><dd>打开跳页</dd></div>
+      <div><dt><kbd>?</kbd></dt><dd>显示键盘快捷键</dd></div>
+    </dl>
+    <label class="rail-shortcut"><input type="checkbox" id="rail-shortcut" checked> 启用单键快捷键（T / P / G）</label>
+  </div>
+  <div class="ui-dialog-footer">
+    <button type="button" class="btn-secondary" onclick="this.closest('dialog').close()">关闭</button>
+  </div>
+</dialog>
+{% include "_engine_dialog.html" %}
+<script type="application/json" id="reader-context">{{ {
+  "doc_id": meta.doc_id,
+  "chapter_slug": chapter.slug,
+  "chapter_count": _chapters|length,
+  "start_page": chapter.start_page,
+  "end_page": chapter.end_page,
+  "doc_engine": doc_engine if doc_engine is defined else "",
+  "doc_engine_label": doc_engine_label if doc_engine_label is defined else "",
+  "doc_engine_price_per_1k": doc_engine_price_per_1k if doc_engine_price_per_1k is defined else None,
+  "doc_engine_price_label": doc_engine_price_label if doc_engine_price_label is defined else "",
+  "engine_providers": engine_providers if engine_providers is defined else [],
+  "engine_status": _engine_status,
+  "chapter_stats": chapter_stats if chapter_stats is defined else {"total_pages": chapter.end_page - chapter.start_page + 1, "parsed_pages": 0, "remaining_pages": 0, "failed_pages": 0}
+}|tojson }}</script>
 {% endif %}
 {% endblock %}
