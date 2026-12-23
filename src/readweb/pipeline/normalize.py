@@ -24,7 +24,7 @@ from readweb.core.models import RawLabel as L
 
 from .link_runs import bind_links
 
-VERSION = "9"
+VERSION = "10"
 RECALL = 0.97
 PRECISION = 0.95
 MIN_MISSING_WORDS = 8
@@ -777,7 +777,7 @@ def normalize(
                 block = m.FootnoteBlock(type="footnote", runs=runs, **attrs)
             elif label in {L.LIST_ITEM, L.REFERENCE, L.DOCUMENT_INDEX} and txt.strip():
                 role = {L.REFERENCE: "references", L.DOCUMENT_INDEX: "toc"}.get(label)
-                item = m.ListItem(runs=runs)
+                item = m.ListItem(runs=runs, bbox=b.bbox)
                 if (
                     groups
                     and groups[-1][0] == label

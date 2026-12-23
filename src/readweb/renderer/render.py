@@ -362,8 +362,8 @@ def item_renderer(meta, chapter, slices, index, ns_by_page, *, bookmarks=None):
     tmpl = env.get_template("blocks.html").module
     revisions = {}
 
-    def marker(n):
-        return tmpl.marker(meta.pages[n - 1], root)
+    def marker(n, next_bbox=None):
+        return tmpl.marker(meta.pages[n - 1], root, next_bbox)
 
     def crop_url(b, kind, name):
         if b.page not in revisions:
@@ -381,7 +381,13 @@ def item_renderer(meta, chapter, slices, index, ns_by_page, *, bookmarks=None):
         i = 0
         for part in item.parts:
             if isinstance(part, Marker):
-                chunks.append(marker(part.page))
+                # A figure-only page can add a marker without a paragraph block.
+                next_bbox = (
+                    blocks[i].bbox
+                    if i < len(blocks) and blocks[i].page == part.page
+                    else None
+                )
+                chunks.append(marker(part.page, next_bbox))
             else:
                 if i:
                     chunks.append(escape(joins[i - 1]))
