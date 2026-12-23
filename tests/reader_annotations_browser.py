@@ -537,6 +537,40 @@ def exercise(browser, client, state, name):
         client.delete(API + "/" + rows()[-1]["id"])
     state.doc = html()
 
+    # Dragging a selection with a pause before mouseup must not prematurely
+    # open #note-tools and let popover="auto" light-dismiss close it on release.
+    p = open_page()
+    loc = p.locator
+    p.evaluate("scrollTo(0,0)")
+    x1, y1 = point("#p0001-b01", 0)
+    x2, y2 = point("#p0001-b01", 20)
+    p.mouse.move(x1 - 4, y1)
+    p.mouse.down()
+    p.mouse.move(x2 + 4, y2, steps=10)
+    p.wait_for_timeout(180)
+    expect(loc("#note-tools")).to_be_hidden()
+    p.mouse.up()
+    expect(loc("#note-tools")).to_be_visible()
+    p.wait_for_timeout(180)
+    expect(loc("#note-tools")).to_be_visible()
+    # Clicking outside without changing the selection must keep #note-tools closed.
+    loc("#rail-toggle").click()
+    p.wait_for_timeout(180)
+    expect(loc("#note-tools")).to_be_hidden()
+    loc("#rail-toggle").click()
+    # Continuous drag past the end of a paragraph into the margin must work too.
+    box = loc("#p0001-b02").bounding_box()
+    p.mouse.move(box["x"] + 2, box["y"] + 8)
+    p.mouse.down()
+    p.mouse.move(box["x"] + box["width"] + 40, box["y"] + box["height"] - 4, steps=20)
+    p.mouse.up()
+    expect(loc("#note-tools")).to_be_visible()
+    click_color("green")
+    wait_group("green")
+    assert rows()[-1]["quote"]["exact"] == "More selected words and a link."
+    client.delete(API + "/" + rows()[-1]["id"])
+    p.close()
+
     # Preserve insertion order among unknown offsets, after zero and positive offsets.
     for label, offset in [
         ("missing1", None),

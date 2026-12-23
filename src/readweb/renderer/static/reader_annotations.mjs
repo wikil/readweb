@@ -461,34 +461,65 @@ function showAt(popover, rect) {
 function selectionTools(article, index, create, toast) {
   const tools = $("#note-tools");
   let timer, snapshot, crossedSlot;
+  let dragging = false, pending = false;
   function clearSnapshot() {
     snapshot = undefined;
     crossedSlot = false;
   }
   function hide() {
     clearSnapshot();
-    tools.hidePopover();
+    if (tools.matches(":popover-open")) tools.hidePopover();
+  }
+  function sync() {
+    const selection = getSelection();
+    if (!selection.rangeCount || selection.isCollapsed || translated()) return hide();
+    snapshot = selection.getRangeAt(0).cloneRange();
+    const root = snapshot.commonAncestorContainer;
+    if (!article.contains(root) || element(root)?.closest(EXCLUDED_SELECTOR)) return hide();
+    trimSlotEnd(snapshot);
+    if (snapshot.collapsed) return hide();
+    // A cloned Range is still live. Remember any unsafe intersection even
+    // if SSE removes the slot between selectionchange and the button click.
+    crossedSlot = slotsIn(article).some(slot => snapshot.intersectsNode(slot));
+    const rect = snapshot.getBoundingClientRect();
+    if (!rect.height) return hide();
+    showAt(tools, rect);
+  }
+  function schedule() {
+    clearTimeout(timer);
+    timer = setTimeout(sync, 120);
   }
   tools.addEventListener("beforetoggle", event => {
     if (event.newState === "closed") clearSnapshot();
   });
-  document.addEventListener("selectionchange", () => {
+  document.addEventListener("pointerdown", event => {
+    if (!event.isPrimary || (event.pointerType !== "touch" && event.button !== 0)) return;
+    if (tools.contains(event.target)) return;
+    dragging = true;
+    pending = false;
     clearTimeout(timer);
-    timer = setTimeout(() => {
-      const selection = getSelection();
-      if (!selection.rangeCount || selection.isCollapsed || translated()) return hide();
-      snapshot = selection.getRangeAt(0).cloneRange();
-      const root = snapshot.commonAncestorContainer;
-      if (!article.contains(root) || element(root)?.closest(EXCLUDED_SELECTOR)) return hide();
-      trimSlotEnd(snapshot);
-      if (snapshot.collapsed) return hide();
-      // A cloned Range is still live. Remember any unsafe intersection even
-      // if SSE removes the slot between selectionchange and the button click.
-      crossedSlot = slotsIn(article).some(slot => snapshot.intersectsNode(slot));
-      const rect = snapshot.getBoundingClientRect();
-      if (!rect.height) return hide();
-      showAt(tools, rect);
-    }, 120);
+    hide();
+  }, { capture: true });
+  function endDrag(event) {
+    if (event.type !== "blur" && !event.isPrimary) return;
+    if (!dragging) return;
+    dragging = false;
+    if (pending) {
+      pending = false;
+      schedule();
+    }
+  }
+  for (const type of ["pointerup", "pointercancel"]) {
+    addEventListener(type, endDrag, { capture: true });
+  }
+  addEventListener("blur", endDrag);
+  document.addEventListener("selectionchange", () => {
+    if (dragging) {
+      pending = true;
+      clearTimeout(timer);
+      return;
+    }
+    schedule();
   });
   tools.addEventListener("mousedown", event => event.preventDefault());
   tools.addEventListener("click", async event => {
