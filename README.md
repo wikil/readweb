@@ -27,16 +27,26 @@
 - **Built for the Browser Ecosystem**: Instead of building closed translation or dictionary silos, ReadWeb outputs clean semantic DOM with chapter language tags, `translate="no"` protection on formulas and code, zero-text page markers, and chapter-level `dc.identifier` — working out of the box with Immersive Translate, pop-up dictionaries, Hypothesis, and AI sidebars.
 - **Multi-Engine Recognition & Privacy Control**: Configure and switch recognition services in-place from either the bookshelf or reader — including free, key-less **`免费云端识别 (OXR)`** (with explicit model-improvement disclosure on the card), fast pay-per-page **DeepSeek OCR**, and optional local Docling adapters. Explicit privacy confirmation is required before any page image leaves your machine, with per-engine cache isolation and per-book service switching.
 
+## Browser Extensions & Dark Mode
+
+<p align="center">
+  <img src="docs/assets/demo-bilingual-dark.gif" alt="ReadWeb with live Immersive Translate bilingual reading, intact inline and display native MathML, Soft Ink Dark Mode, and side-by-side inverted original PDF comparison" width="900">
+</p>
+
+<p align="center">
+  <sub>Live bilingual reading with <strong>Immersive Translate</strong> (inline &amp; display MathML stay intact) → <strong>Soft Ink Dark Mode</strong> via <code>Aa</code> → synced <strong>inverted original PDF</strong> side-by-side</sub>
+</p>
+
 ## Deep Reading Workbench
 
-### Highlights, Open Notes, Dark Mode & PDF Night Invert
+### Floating TOC, Zero-Mutation Highlights & Open Notes
 
 <p align="center">
   <img src="docs/assets/demo-workbench.gif" alt="ReadWeb deep reading workflow: floating TOC side rail, zero-mutation highlight and LaTeX note creation, Aa appearance switching to Dark Mode, and automatic side-by-side PDF night invert" width="900">
 </p>
 
 <p align="center">
-  <sub>Select text (including inline MathML) to highlight &amp; annotate with <strong>zero DOM mutation</strong> → switch themes, font size &amp; line measure in <strong><code>Aa</code></strong> → <strong>Soft Ink Dark Mode</strong> with automatic <strong>PDF Night Invert</strong></sub>
+  <sub>Select text (including inline MathML) to highlight &amp; annotate with <strong>zero DOM mutation</strong> → manage &amp; export LaTeX notes in the <strong>floating side rail</strong> → adjust theme, font size &amp; line measure in <strong><code>Aa</code></strong></sub>
 </p>
 
 ### Ultra-Wide 3-Pane Reading & Card-Based Service Setup

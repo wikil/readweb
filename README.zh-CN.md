@@ -27,16 +27,26 @@
 - **借力浏览器生态，不造封闭轮子**：不自建翻译、词典或封闭笔记系统；输出标准语义 DOM，自带章节语种标注、公式/代码 `translate="no"` 保护、零文本页码锚点与章节级 `dc.identifier`，开箱友好适配沉浸式翻译、划词词典、Hypothesis 批注与侧边栏 AI 伴读。
 - **多引擎识别，隐私与费用透明**：书架顶栏提供识别服务状态胶囊与快捷切换菜单，阅读页也可原位弹出卡片式服务设置——内置免费免密钥的 **`免费云端识别 (OXR)`**（卡片正面明示服务方可能将页面用于改进模型）、高速按页计费的 **DeepSeek OCR**，并保留本地 Docling 扩展接口。外发页面前须经用户明示确认，多引擎缓存互不污染，支持单书/单页灵活切换。
 
+## 双语翻译插件与深色模式
+
+<p align="center">
+  <img src="docs/assets/demo-bilingual-dark.gif" alt="ReadWeb 搭配沉浸式翻译实时双语阅读、保持行内与独立 MathML 公式完好无损、切换柔墨深色模式并联动右侧原页夜间反相" width="900">
+</p>
+
+<p align="center">
+  <sub>直接搭配<strong>沉浸式翻译</strong>实时双语阅读（行内与独立 MathML 公式完好无损）→ 通过 <code>Aa</code> 切换<strong>柔墨深色模式</strong> → 并排对照<strong>原页夜间反相</strong>与公式框选</sub>
+</p>
+
 ## 深度阅读工作台
 
-### 零侵入高亮笔记、外观调节与深色原页反相
+### 悬浮目录、零侵入高亮与开放笔记
 
 <p align="center">
   <img src="docs/assets/demo-workbench.gif" alt="ReadWeb 深度阅读演示：左侧悬浮目录、划词零侵入高亮与含 LaTeX 引文的笔记记录、Aa 外观面板切换柔墨深色模式，以及右侧原页自动夜间反相" width="900">
 </p>
 
 <p align="center">
-  <sub>选中含行内公式的正文<strong>零侵入高亮与写笔记</strong>（引文自动保留 LaTeX）→ 在 <strong><code>Aa</code></strong> 面板自由调节主题、字号与行宽 → 切换<strong>柔墨深色模式</strong>并联动<strong>原页夜间反相</strong></sub>
+  <sub>选中含行内公式的正文<strong>零侵入高亮与写笔记</strong>（引文自动保留 LaTeX）→ 在左侧<strong>悬浮目录/笔记栏</strong>随时回顾与导出 → 通过 <strong><code>Aa</code></strong> 面板自由调节主题、字号与行宽</sub>
 </p>
 
 ### 超宽屏三栏精读 & 卡片式识别服务设置
