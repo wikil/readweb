@@ -1,9 +1,11 @@
+from collections.abc import Callable
 from contextlib import closing, contextmanager
 from io import BytesIO
 from math import ceil, floor
 from pathlib import Path
 from threading import Condition
 from time import monotonic
+from typing import Literal
 
 import pypdfium2 as pdf
 from PIL import Image
@@ -50,6 +52,9 @@ class InteractivePdfGate:
 
 
 PDF_GATE = InteractivePdfGate()
+
+# Scale and WebP quality. Bump the reader's r query parameter when these change.
+PAGE_TIERS = {"std": (2.0, 90), "med": (2.6, 88), "hq": (3.5, 88)}
 
 
 class ScanCancelled(Exception):
@@ -149,11 +154,12 @@ def image(
 def page_image(directory: Path, page_num: int, commit=None) -> Path:
     path = directory / "pages" / f"p{page_num:04}.webp"
     if not path.exists():
+        scale, quality = PAGE_TIERS["std"]
         with (
-            image(directory / "source.pdf", page_num) as original,
+            image(directory / "source.pdf", page_num, scale) as original,
             BytesIO() as encoded,
         ):
-            original.save(encoded, "WEBP", quality=90)
+            original.save(encoded, "WEBP", quality=quality)
 
             def save():
                 with atomic_target(path) as temp:
@@ -161,6 +167,22 @@ def page_image(directory: Path, page_num: int, commit=None) -> Path:
 
             (commit or (lambda do: do()))(save)
     return path
+
+
+def detail_page_webp(
+    directory: Path,
+    page_num: int,
+    tier: Literal["med", "hq"],
+    check_active: Callable[[], None],
+) -> bytes:
+    """Render in memory, allowing the caller to abort before each expensive step."""
+    scale, quality = PAGE_TIERS[tier]
+    check_active()
+    with image(directory / "source.pdf", page_num, scale) as original:
+        check_active()
+        with BytesIO() as encoded:
+            original.save(encoded, "WEBP", quality=quality)
+            return encoded.getvalue()
 
 
 def crop_page(

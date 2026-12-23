@@ -30,8 +30,14 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 from pypdfium2 import PdfiumError
 from starlette.requests import ClientDisconnect
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from readweb.adapters.pdf.adapter import PageLimitExceeded, crop_page, page_image
+from readweb.adapters.pdf.adapter import (
+    PageLimitExceeded,
+    crop_page,
+    detail_page_webp,
+    page_image,
+)
 from readweb.adapters.pdf.links import load as load_links
 from readweb.adapters.pdf.textlayer import language_for_chapter, probe_with_languages
 from readweb.core import annotations as ann
@@ -85,6 +91,25 @@ def _event(kind, payload):
     return f"event: {kind}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
+def _track_asset_disconnects(app: ASGIApp) -> ASGIApp:
+    # is_disconnected() uses a cancelled scope. BaseHTTPMiddleware can consume
+    # http.disconnect and then get cancelled before it reaches the endpoint.
+    async def track(scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or not scope["path"].startswith("/assets/"):
+            await app(scope, receive, send)
+            return
+
+        async def receive_asset() -> Message:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                scope["readweb.asset_disconnected"] = True
+            return message
+
+        await app(scope, receive_asset, send)
+
+    return track
+
+
 def sweep_abandoned_uploads(root: Path) -> None:
     for directory in root.glob(".trash-*"):
         if directory.is_dir() and not directory.is_symlink():
@@ -118,6 +143,7 @@ def create_app(
     engine_for = resolve_engine or registry.resolve
     scheduler = CursorScheduler(root, engine_for, retry_delay=retry_delay)
     render_limiter = anyio.CapacityLimiter(4)
+    hq_render_limiter = anyio.CapacityLimiter(2)
     mutations = asyncio.Lock()
 
     async def serialize_mutation():
@@ -148,6 +174,7 @@ def create_app(
             scheduler.notify(doc_id)
 
     security.install(app, wake_readers)
+    app.add_middleware(_track_asset_disconnects)
     app.mount(
         "/static",
         StaticFiles(directory=Path(__file__).resolve().parents[1] / "renderer/static"),
@@ -958,21 +985,35 @@ def create_app(
         except Exception:
             raise HTTPException(502, "无法连接解析引擎") from None
 
-    def asset_commit(doc_id, directory, action):
+    def check_asset(doc_id: str, directory: Path) -> None:
+        if doc_id in scheduler.tombstones or not (directory / "meta.json").is_file():
+            raise HTTPException(404)
+
+    def asset_commit(doc_id: str, directory: Path, action: Callable[[], None]) -> None:
         with scheduler.document_lock(doc_id):
-            if (
-                doc_id in scheduler.tombstones
-                or not (directory / "meta.json").is_file()
-            ):
-                raise HTTPException(404)
+            check_asset(doc_id, directory)
             action()
 
     @app.get("/assets/{doc_id}/pages/{page}")
-    async def original(doc_id: str, page: int, request: Request):
+    async def original(
+        doc_id: str,
+        page: int,
+        request: Request,
+        tier: Literal["std", "med", "hq"] = "std",
+        r: int = Query(1, ge=1),
+    ):
         directory, meta = doc(doc_id)
         checked_page(meta, page)
+        headers = {"Cache-Control": "private, max-age=31536000, immutable"}
 
-        def render():
+        async def check_active() -> None:
+            if await request.is_disconnected() or request.scope.get(
+                "readweb.asset_disconnected"
+            ):
+                raise HTTPException(499)
+            check_asset(doc_id, directory)
+
+        def render_standard() -> Path:
             if anyio.from_thread.run(request.is_disconnected):
                 raise HTTPException(499)
             return page_image(
@@ -980,16 +1021,24 @@ def create_app(
             )
 
         try:
+            if tier != "std":
+                data = await anyio.to_thread.run_sync(
+                    detail_page_webp,
+                    directory,
+                    page,
+                    tier,
+                    lambda: anyio.from_thread.run(check_active),
+                    limiter=hq_render_limiter,
+                    abandon_on_cancel=True,
+                )
+                await check_active()
+                return Response(data, media_type="image/webp", headers=headers)
             path = await anyio.to_thread.run_sync(
-                render, limiter=render_limiter, abandon_on_cancel=True
+                render_standard, limiter=render_limiter, abandon_on_cancel=True
             )
         except (FileNotFoundError, PdfiumError):
             raise HTTPException(404) from None
-        return FileResponse(
-            path,
-            media_type="image/webp",
-            headers={"Cache-Control": "private, max-age=31536000, immutable"},
-        )
+        return FileResponse(path, media_type="image/webp", headers=headers)
 
     @app.get("/assets/{doc_id}/{namespace}/{kind}/{name}")
     def crop(doc_id: str, namespace: str, kind: str, name: str, v: str | None = None):
