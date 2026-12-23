@@ -1,11 +1,29 @@
 {% extends "base.html" %}{% block language %}{{ language }}{% endblock %}{% block title %}{{ chapter.title }} · {{ meta.title }}{% endblock %}
-{% block head %}<meta name="dc.identifier" content="urn:x-readweb:sha256:{{meta.sha256}}/{{chapter.slug}}"><meta name="dc.relation.ispartof" content="urn:x-readweb:sha256:{{meta.sha256}}"><script type="module" src="/static/reader.js"></script>{% endblock %}
+{% block head %}<meta name="dc.identifier" content="urn:x-readweb:sha256:{{meta.sha256}}/{{chapter.slug}}"><meta name="dc.relation.ispartof" content="urn:x-readweb:sha256:{{meta.sha256}}">{% if workbench %}
+<script>
+// Reserve the columns before the shell is parsed. reader_layout takes over on startup.
+try {
+  const root = document.documentElement;
+  root.dataset.workbench = "";
+  const w = root.clientWidth, rem = parseFloat(getComputedStyle(root).fontSize);
+  if (localStorage["readweb-compare-open"] === "true" && w >= 60 * rem) {
+    const ratio = Number(localStorage["readweb-compare-ratio"]);
+    const width = w * (ratio > 0 && ratio < 1 ? ratio : w < 72 * rem ? 0.40 : 0.46);
+    const pdf = Math.min(w - 34 * rem - 6, Math.max(22 * rem, width));
+    root.style.setProperty("--compare-width", pdf + "px");
+    root.dataset.initialLayout = w >= 96 * rem && w - pdf >= 51 * rem &&
+      localStorage["readweb-rail-open"] !== "false" ? "triple" : "dual";
+  }
+} catch {}
+</script>
+{% endif %}<script type="module" src="/static/reader.js"></script>{% endblock %}
 {% block body %}
 <div class="reader-bar notranslate" translate="no" lang="zh-CN">
 <div class="reader-controls">
   <button type="button" id="rail-toggle" aria-controls="reader-rail" aria-expanded="false" aria-label="目录与笔记" title="目录与笔记">☰ 目录</button>
   {% if workbench %}
   <output id="current-page"></output>
+  <button type="button" id="compare-toggle" aria-controls="pdf-compare" aria-pressed="false" title="原页对照">原页<span>对照</span></button>
   <button type="button" data-dialog="jump-dialog">跳页</button>
   <button type="button" data-dialog="parse-dialog">解析选项</button>
   <a href="/#settings">引擎设置</a>
@@ -71,7 +89,7 @@
     <p class="rail-hint">请在阅读工作台中查看笔记。</p>
     {% endif %}
   </div>
-  <label class="rail-shortcut"><input type="checkbox" id="rail-shortcut"> 使用 T 键开关侧栏</label>
+  <label class="rail-shortcut"><input type="checkbox" id="rail-shortcut"> 使用 T 键开关侧栏{% if workbench %}，P 键开关原页对照{% endif %}</label>
 </aside>
 <dialog class="rail-drawer notranslate" translate="no" lang="zh-CN" aria-label="目录与笔记"></dialog>
 <main>{% if workbench %}<div class="chapter-heading">
@@ -84,7 +102,35 @@
   <small lang="zh-CN" translate="no" class="notranslate">若未自动翻译，请在正文出现后从浏览器或扩展工具栏启动翻译。</small>
   {% endif %}
 </div>{% endif %}
-<article data-chapter="{{ chapter.slug }}"{% if workbench %} data-doc="{{ meta.doc_id }}" data-render-gen="{{ state.render_gen }}" data-progress='{{ progress_json|tojson }}' data-page-labels='{{ meta.pages[chapter.start_page-1:chapter.end_page]|map(attribute="label")|list|tojson }}' data-start-page="{{ chapter.start_page }}"{% endif %}>{% for item in items %}{{ item }}{% endfor %}</article></main>
+<article data-chapter="{{ chapter.slug }}"{% if workbench %} data-doc="{{ meta.doc_id }}" data-render-gen="{{ state.render_gen }}" data-progress='{{ progress_json|tojson }}'{% endif %}>{% for item in items %}{{ item }}{% endfor %}</article></main>{% if workbench %}
+{% set pages = meta.pages[chapter.start_page-1:chapter.end_page] %}
+{% set idx = (meta.chapters|map(attribute="slug")|list).index(chapter.slug) %}
+<div id="compare-splitter" role="separator" aria-label="调整原页宽度" aria-controls="pdf-compare" aria-orientation="vertical" tabindex="0"></div>
+<aside id="pdf-compare" class="notranslate" translate="no" lang="zh-CN" aria-label="原页对照"
+  data-pages-root="/assets/{{ meta.doc_id }}/pages"
+  data-start-page="{{ chapter.start_page }}" data-end-page="{{ chapter.end_page }}"
+  data-page-sizes='[{% for p in pages %}{{ [p.width_pt, p.height_pt]|tojson }}{% if not loop.last %},{% endif %}{% endfor %}]'
+  data-page-labels='{{ pages|map(attribute="label")|list|tojson }}'
+  data-shared-start="{{ (idx > 0 and meta.chapters[idx-1].end_page == chapter.start_page)|tojson }}"
+  data-shared-end="{{ (idx+1 < meta.chapters|length and meta.chapters[idx+1].start_page == chapter.end_page)|tojson }}">
+  <div class="pdf-viewer notranslate" translate="no">
+    <div class="pdf-toolbar">
+      <output class="pdf-page-number" aria-live="off"></output>
+      <button type="button" data-action="minus" aria-label="缩小">−</button>
+      <button type="button" data-action="plus" aria-label="放大">+</button>
+      <button type="button" data-action="more" aria-label="更多选项" aria-expanded="false">•••</button>
+      <div class="pdf-options">
+        <button type="button" data-action="width">适应宽度</button>
+        <button type="button" data-action="page">适应整页</button>
+        <button type="button" data-action="invert"></button>
+        <button type="button" data-action="pin" hidden>固定到右侧对照</button>
+      </div>
+      <button type="button" data-action="close" aria-label="关闭原页对照">关闭</button>
+    </div>
+    <div class="pdf-viewport" tabindex="0" role="region" aria-label="本章原页"></div>
+  </div>
+</aside>
+{% endif %}
 </div>
 <dialog id="original-dialog" lang="zh-CN" translate="no" aria-label="原页对照"><form method="dialog"><button>关闭</button></form><div class="original"><img alt="原页"><span hidden></span></div></dialog>
 {% if workbench %}

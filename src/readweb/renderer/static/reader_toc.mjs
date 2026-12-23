@@ -49,7 +49,7 @@ function updateOutline(list, headings) {
   list.replaceChildren(items);
 }
 
-export function startToc(article) {
+export function startToc(article, controller) {
   const shell = article.closest(".reader-shell");
   const bar = document.querySelector(".reader-bar");
   const rail = shell.querySelector(".reader-rail");
@@ -64,7 +64,8 @@ export function startToc(article) {
   const filter = panel.querySelector("#toc-filter");
   const empty = panel.querySelector("#toc-empty");
   let docked;
-  let dockOpen = preference("readweb-rail-open", true);
+  let standaloneOpen = controller ? undefined : preference("readweb-rail-open", true);
+  let layout = "closed", railDocked;
   let list = chapter;
   let headings;
   let targets = [];
@@ -167,16 +168,22 @@ export function startToc(article) {
   }
 
   function syncRail() {
+    const dockOpen = controller?.dockOpen ?? standaloneOpen;
     rail.hidden = docked && !dockOpen;
     toggle.setAttribute("aria-expanded", String(docked ? dockOpen : drawer.open));
     spy();
   }
 
   function toggleRail() {
+    if (controller && (docked || (layout === "dual" && controller.canDock))) {
+      controller.toggleDock();
+      if (!controller.dockOpen) toggle.focus({ preventScroll: true });
+      return;
+    }
     if (docked) {
-      dockOpen = !dockOpen;
-      remember("readweb-rail-open", dockOpen);
-      if (!dockOpen) toggle.focus({ preventScroll: true });
+      standaloneOpen = !standaloneOpen;
+      remember("readweb-rail-open", standaloneOpen);
+      if (!standaloneOpen) toggle.focus({ preventScroll: true });
     } else if (drawer.open) drawer.close();
     else drawer.showModal();
     syncRail();
@@ -204,8 +211,9 @@ export function startToc(article) {
     document.documentElement.style.setProperty("--bar-height", bar.offsetHeight + "px");
     const rootFontSize = parseFloat(getComputedStyle(document.documentElement).fontSize);
     fragmentMargin = rootFontSize * 3.75;
-    const left = article.getBoundingClientRect().left - shell.getBoundingClientRect().left;
-    const wide = left >= rootFontSize * 15;
+    const wide = layout === "closed"
+      ? article.getBoundingClientRect().left - shell.getBoundingClientRect().left >= rootFontSize * 15
+      : railDocked;
     if (docked !== wide) {
       docked = wide;
       if (drawer.open) drawer.close();
@@ -217,6 +225,14 @@ export function startToc(article) {
   refresh();
   const observer = new ResizeObserver(resize);
   for (const node of [shell, article, bar]) observer.observe(node);
+  if (controller) return {
+    spy,
+    get docked() { return docked; },
+    setLayout(state) {
+      ({ layout, railDocked } = state);
+      resize();
+    },
+  };
   resize();
   return spy;
 }

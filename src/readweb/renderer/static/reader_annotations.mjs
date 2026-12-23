@@ -378,6 +378,7 @@ function painter(article, edit) {
   const resize = new ResizeObserver(scheduleDraw);
   for (const node of [article, $(".reader-shell"), document.body]) resize.observe(node);
   article.addEventListener("scroll", scheduleDraw, true);
+  document.addEventListener("readweb:layout", scheduleDraw);
 
   function update(items, entries) {
     active = [];
@@ -809,7 +810,8 @@ export function startAnnotations(article) {
     const id = location.hash.match(/^#ann-(ann_[a-f0-9]{12})$/)?.[1];
     if (items.has(id)) focus(id);
   }
-  function cancelFocus() {
+  function cancelFocus(event) {
+    if (event?.target.closest?.("#pdf-compare, #original-dialog")) return;
     if (initial) initialCancelled = true;
     pendingFocus = undefined;
   }

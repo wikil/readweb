@@ -371,7 +371,7 @@ dialog.rail-drawer {
   background: var(--canvas);
 }
 .rail-drawer .reader-rail { position: static; max-height: 100%; margin: 0; padding: 1rem; }
-html:has(.rail-drawer[open]) { overflow: hidden; }
+html:not([data-workbench]):has(.rail-drawer[open]) { overflow: hidden; }
 .slice-placeholder > img {
   display: block;
   margin-inline: auto;
@@ -552,3 +552,169 @@ dialog button {
 .notes-import { position: relative; text-decoration: underline; text-underline-offset: 0.18em; }
 .notes-import input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
 .notes-import:focus-within { outline: 2px solid var(--accent); }
+
+/* Reserve the native scrollbar even during the head script, before the
+   chapter creates overflow. Hiding it changes clientWidth in Chromium. */
+html[data-workbench], .pdf-viewport { scrollbar-gutter: stable; }
+html[data-workbench] { overflow-y: scroll; }
+/* Balance a reserved scrollbar gutter while the article is centered. */
+html[data-workbench]:not([data-initial-layout]) .reader-shell:is([data-layout="closed"], [data-layout="modal"], :not([data-layout])) {
+  padding-left: calc(100vw - 100%);
+}
+html[data-workbench] :is(.rail-drawer, #original-dialog) { overscroll-behavior: contain; }
+#compare-toggle[aria-pressed="true"] { background: var(--surface); box-shadow: inset 0 -2px var(--accent); }
+@media (max-width: 40rem) {
+  #compare-toggle span { display: none; }
+  .reader-controls:has(#compare-toggle) { font-size: 0.8125rem; gap: 0.2rem; }
+  .reader-controls:has(#compare-toggle) :is(button, a) { padding-inline: 0.2rem; }
+}
+
+#compare-splitter, #pdf-compare { display: none; }
+:is(.reader-shell[data-layout="dual"], html[data-initial-layout="dual"] .reader-shell) {
+  grid-template-columns: minmax(34rem, 1fr) 6px clamp(22rem, var(--compare-width), 100% - 34rem - 6px);
+  --reading-column: 1;
+}
+:is(.reader-shell[data-layout="triple"], html[data-initial-layout="triple"] .reader-shell) {
+  /* Use spare space for the article margins before widening the rail. */
+  grid-template-columns:
+    minmax(15rem, min(18rem, 100% - var(--compare-width) - 36.5rem - 6px))
+    minmax(34rem, 1fr) 6px clamp(22rem, var(--compare-width), 100% - 49rem - 6px);
+  --reading-column: 2;
+}
+:is(.reader-shell[data-layout="dual"], .reader-shell[data-layout="triple"],
+    html[data-initial-layout] .reader-shell) > main {
+  grid-column: var(--reading-column);
+  justify-self: center;
+  width: clamp(34rem, 100% - 2.5rem, 66ch);
+}
+.reader-shell:is([data-layout="dual"], [data-layout="triple"]) > :is(#compare-splitter, #pdf-compare) {
+  display: block;
+  position: sticky;
+  top: var(--bar-height);
+  height: calc(100dvh - var(--bar-height));
+  min-width: 0;
+  background: var(--surface);
+  overflow-anchor: none;
+  grid-area: 1 / -2;
+}
+.reader-shell:is([data-layout="dual"], [data-layout="triple"]) > #compare-splitter {
+  grid-column: -3;
+  background: var(--line);
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+#compare-splitter::before {
+  content: "";
+  position: absolute;
+  inset: 0 -3px;
+}
+#compare-splitter:is(:hover, :focus-visible, :active)::before {
+  background: var(--accent);
+  inset-inline: 1px;
+}
+#original-dialog:has(> .pdf-viewer) {
+  height: 90dvh;
+  padding: 0;
+  overflow: hidden;
+}
+#original-dialog:has(> .pdf-viewer) > :is(form, .original) { display: none; }
+@media (max-width: 60rem) {
+  #original-dialog:has(> .pdf-viewer) {
+    width: 100%;
+    max-width: 100%;
+    height: 100dvh;
+    max-height: 100dvh;
+  }
+}
+.pdf-viewer {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  font: 0.8125rem/1.5 var(--sans);
+  color: var(--ink);
+  container-type: inline-size;
+}
+.pdf-toolbar, .pdf-options {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  background: var(--canvas);
+  white-space: nowrap;
+}
+.pdf-toolbar {
+  position: relative;
+  z-index: 1;
+  padding: 0.4rem;
+  border-bottom: 1px solid var(--line);
+}
+.pdf-page-number {
+  flex: 1;
+  min-width: 0;
+  padding-left: 0.35rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+.pdf-toolbar button {
+  font: inherit;
+  border: 0;
+  border-radius: 0.35rem;
+  padding: 0.45rem;
+  background: transparent;
+  min-width: 2rem;
+}
+.pdf-toolbar button:is(:hover, [aria-pressed="true"], [aria-expanded="true"]) {
+  background: var(--surface);
+}
+.pdf-toolbar button:disabled { color: var(--faint); cursor: default; }
+.pdf-toolbar :is([data-action="minus"], [data-action="plus"]) { font: 1.125rem/1 var(--sans); }
+.pdf-toolbar [data-action="more"] { display: none; }
+@container (max-width: 32rem) {
+  .pdf-toolbar [data-action="more"] { display: block; }
+  .pdf-options {
+    position: absolute;
+    top: 100%;
+    right: 0.4rem;
+    flex-direction: column;
+    align-items: stretch;
+    padding: 0.4rem;
+    border-radius: 0.4rem;
+    border: 1px solid var(--line);
+    box-shadow: 0 6px 20px #0002;
+  }
+  [data-action="more"][aria-expanded="false"] + .pdf-options { display: none; }
+}
+.pdf-viewport {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+  padding-block: 8px;
+  background: var(--surface);
+}
+.pdf-page-stage {
+  position: relative;
+  width: calc(var(--pdf-fit-width) * var(--pdf-zoom));
+  margin-inline: auto;
+  background: white;
+  box-shadow: 0 1px 5px #0002;
+}
+.pdf-page-stage + .pdf-page-stage { margin-top: 12px; }
+.pdf-page-stage > img, .pdf-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.pdf-inverted .pdf-page-stage > img {
+  filter: invert(0.92) hue-rotate(180deg) brightness(0.92);
+}
+.pdf-overlay { pointer-events: none; }
+.pdf-bbox {
+  position: absolute;
+  border: 2px solid var(--accent);
+  background: #dc96342b;
+}
